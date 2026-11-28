@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Ended Audit — Lister AI</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<style>
+:root { --bg:#1a0611; --card:#1e2535; --border:#2d3348; --text:#f1f5f9; --muted:#64748b; --accent:#2563eb; --green:#4ade80; --red:#f87171; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
+.nav { background:var(--card); border-bottom:1px solid var(--border); padding:0 16px; display:flex; align-items:center; gap:6px; overflow-x:auto; height:52px; position:sticky; top:0; z-index:100; }
+.nav-btn { padding:6px 14px; border-radius:8px; border:none; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; background:transparent; color:var(--muted); text-decoration:none; display:inline-block; font-family:inherit; }
+.nav-btn:hover { background:#1e2535; color:var(--text); }
+.nav-spacer { flex:1; }
+.nav-download { padding:6px 12px; background:#1e2535; border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:12px; font-weight:600; text-decoration:none; }
+.nav-account { font-size:12px; color:var(--muted); margin-right:4px; white-space:nowrap; }
+.nav-settings { color:#94a3b8; }
+.main { max-width:1100px; margin:0 auto; padding:20px 16px; }
+h1 { font-size:20px; margin-bottom:4px; }
+.sub { color:var(--muted); font-size:13px; margin-bottom:16px; }
+.daybar { display:flex; gap:8px; align-items:center; margin-bottom:16px; flex-wrap:wrap; }
+.daybar button, .daybar select { padding:7px 12px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:14px; font-weight:600; font-family:inherit; }
+.daybar button:disabled { opacity:.4; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-bottom:20px; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+.card .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); }
+.card .val { font-size:22px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+h2 { font-size:15px; margin:0 0 10px; }
+.section { margin-bottom:26px; }
+.tblwrap { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); padding:10px 12px; border-bottom:1px solid var(--border); white-space:nowrap; }
+td { padding:8px 12px; border-bottom:1px solid var(--border); font-size:13px; vertical-align:middle; }
+tr:last-child td { border-bottom:none; }
+.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.spend { font-weight:700; }
+.thumb { width:36px; height:36px; border-radius:6px; object-fit:cover; background:#0f172a; display:block; }
+.title-cell { max-width:420px; }
+.title-cell .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.meta { font-size:11px; color:var(--muted); margin-top:2px; }
+.meta a { color:#60a5fa; text-decoration:none; }
+.warn { color:#facc15; }
+.zero { color:var(--red); font-weight:700; }
+.bar { height:4px; background:var(--accent); border-radius:2px; margin-top:4px; }
+.empty { color:var(--muted); font-size:13px; padding:24px 0; text-align:center; }
+details.setup { background:var(--card); border:1px solid var(--border); border-left:3px solid #eab308; border-radius:8px; padding:12px 14px; margin-bottom:18px; font-size:13px; line-height:1.5; }
+details.setup summary { cursor:pointer; font-weight:700; color:#eab308; }
+details.setup ol { margin:10px 0 10px 18px; }
+details.setup pre { background:#0f172a; border:1px solid var(--border); border-radius:6px; padding:10px; font-size:11px; overflow:auto; max-height:300px; white-space:pre; }
+.copybtn { margin-top:8px; padding:6px 12px; background:var(--accent); border:none; border-radius:8px; color:#fff; font-weight:600; font-size:12px; cursor:pointer; }
+.pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:700; white-space:nowrap; }
+.v-deleted_by_ebay, .v-hidden { background:#7f1d1d; color:#fecaca; }
+.v-active_on_ebay, .v-no_seller_reason, .v-check_failed { background:#713f12; color:#fde68a; }
+.v-sold_missing_order { background:#1e3a8a; color:#bfdbfe; }
+.v-ended_by_seller, .v-aged_out, .v-sold { background:#1f2937; color:#94a3b8; }
+.flagged .val { color:#f87171; }
+.filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+.filters button { padding:6px 10px; background:var(--card); border:1px solid var(--border); border-radius:8px; color:var(--muted); font-size:12px; font-weight:600; cursor:pointer; font-family:inherit; }
+.filters button.on { color:var(--text); border-color:var(--accent); }
+.runbtn { padding:7px 12px; background:var(--accent); border:none; border-radius:8px; color:#fff; font-weight:600; font-size:13px; cursor:pointer; }
+.legend { font-size:12px; color:var(--muted); line-height:1.6; margin-bottom:18px; }
+</style>
+</head>
+<body>
+{% include "_nav.html" %}
+<div class="main">
+  <h1>🕵️ Ended Listings Audit</h1>
+  <div class="sub" id="sub">Every eBay listing that left Active with no order, and why eBay says it ended. Checked automatically once a day (read-only).</div>
+  <div class="daybar"><button class="runbtn" id="runbtn" onclick="runNow()">Re-check now</button><span class="sub" id="status" style="margin:0"></span></div>
+  <div class="cards" id="cards"></div>
+  <div class="legend">
+    <span class="pill v-deleted_by_ebay">deleted by eBay</span> gone from eBay within 85 days of ending &nbsp;
+    <span class="pill v-hidden">hidden</span> eBay hid it for a policy &nbsp;
+    <span class="pill v-active_on_ebay">active on eBay</span> eBay says live, Lister says ended &nbsp;
+    <span class="pill v-no_seller_reason">no seller reason</span> ended without you ending it &nbsp;
+    <span class="pill v-sold_missing_order">sold, order missing</span> eBay sale not in orders &nbsp;
+    <span class="pill v-ended_by_seller">ended by you</span>
+    <span class="pill v-aged_out">aged out</span> too old for eBay to report
+  </div>
+  <div class="section">
+    <h2>Listings</h2>
+    <div class="filters" id="filters"></div>
+    <div class="tblwrap"><table><thead><tr><th>Status</th><th>Title</th><th>SKU</th><th class="num">Price</th><th>Last live</th><th>eBay reason</th></tr></thead><tbody id="rows"></tbody></table></div>
+  </div>
+  <div class="section">
+    <h2>eBay policy notices</h2>
+    <div class="tblwrap"><table><thead><tr><th>Date</th><th>Subject</th><th>Item</th></tr></thead><tbody id="msgs"></tbody></table></div>
+  </div>
+</div>
+<script>
+const FLAG = ["deleted_by_ebay","hidden","active_on_ebay","no_seller_reason","check_failed","sold_missing_order"];
+const LABEL = {deleted_by_ebay:"deleted by eBay",hidden:"hidden",active_on_ebay:"active on eBay",no_seller_reason:"no seller reason",
+  check_failed:"check failed",sold_missing_order:"sold, order missing",ended_by_seller:"ended by you",aged_out:"aged out",sold:"sold"};
+let DATA = null, FILTER = "flagged";
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function money(v){return v==null?"":"$"+Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});}
+function render(){
+  const rows = DATA.rows;
+  const flagged = rows.filter(r=>FLAG.includes(r.verdict));
+  const cnt = v => rows.filter(r=>r.verdict===v).length;
+  document.getElementById("cards").innerHTML =
+    `<div class="card ${flagged.length?'flagged':''}"><div class="lbl">Needs a look</div><div class="val">${flagged.length}</div></div>`+
+    `<div class="card"><div class="lbl">Value flagged</div><div class="val">${money(flagged.reduce((a,r)=>a+Number(r.price||0),0))}</div></div>`+
+    `<div class="card"><div class="lbl">Ended by you</div><div class="val">${cnt("ended_by_seller")}</div></div>`+
+    `<div class="card"><div class="lbl">Policy notices</div><div class="val">${DATA.policy_messages.length}</div></div>`;
+  const opts = [["flagged","Needs a look ("+flagged.length+")"],["all","All ("+rows.length+")"]].concat(
+    Object.keys(LABEL).filter(v=>cnt(v)).map(v=>[v,LABEL[v]+" ("+cnt(v)+")"]));
+  document.getElementById("filters").innerHTML = opts.map(([k,l])=>`<button class="${FILTER===k?'on':''}" onclick="FILTER='${k}';render()">${esc(l)}</button>`).join("");
+  const shown = FILTER==="all"?rows:FILTER==="flagged"?flagged:rows.filter(r=>r.verdict===FILTER);
+  document.getElementById("rows").innerHTML = shown.length ? shown.map(r=>`<tr>
+    <td><span class="pill v-${esc(r.verdict)}">${esc(LABEL[r.verdict]||r.verdict)}</span></td>
+    <td class="title-cell"><div class="t">${esc(r.title)}</div><div class="meta">${esc(r.item_id)}</div></td>
+    <td>${esc(r.sku)}</td><td class="num">${money(r.price)}</td><td>${esc(r.last_live||"before 8/2")}</td>
+    <td>${esc(r.ending_reason||"")}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">Nothing here 👍</td></tr>`;
+  document.getElementById("msgs").innerHTML = DATA.policy_messages.length ? DATA.policy_messages.map(m=>`<tr>
+    <td>${esc((m.receive_date||"").slice(0,10))}</td><td>${esc(m.subject)}</td><td>${esc(m.item_id||"")}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="empty">None</td></tr>`;
+  const lr = DATA.last_run ? new Date(DATA.last_run).toLocaleString() : "not yet";
+  document.getElementById("status").textContent = DATA.running ? "Checking eBay…" : "Last checked: "+lr;
+  document.getElementById("runbtn").disabled = !!DATA.running;
+}
+async function load(){
+  const r = await fetch("/api/end-audit",{cache:"no-store"}); if(!r.ok) return;
+  DATA = await r.json(); render();
+  if (DATA.running) setTimeout(load, 15000);
+}
+async function runNow(){
+  document.getElementById("runbtn").disabled = true;
+  await fetch("/api/end-audit/run",{method:"POST"}); setTimeout(load, 3000);
+}
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) load(); });
+load();
+</script>
+</body>
+</html>

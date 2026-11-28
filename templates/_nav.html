@@ -31,6 +31,7 @@
   <a class="nav-btn nav-browsesearch{{ ' active' if active_tab == 'browse_search' else '' }}" href="/browse-search">🔎 Browse <span id="browse-badge" style="display:none;background:#ef4444;color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:10px;margin-left:4px;vertical-align:middle;"></span></a>
   <a class="nav-btn nav-offers{{ ' active' if active_tab == 'offers' else '' }}" href="/offers">🏷️ Offers</a>
   <a class="nav-btn nav-gads{{ ' active' if active_tab == 'google_ads' else '' }}" href="/google-ads">📣 Ads</a>
+  <a class="nav-btn nav-endaudit{{ ' active' if active_tab == 'end_audit' else '' }}" href="/end-audit">🕵️ Ended</a>
   {% if is_admin %}
     {% if on_index %}
     <button class="nav-btn nav-auction{{ ' active' if active_tab == 'auction' else '' }}" data-tab="auction">🔨 Scope Radar</button>

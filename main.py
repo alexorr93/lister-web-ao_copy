@@ -1582,7 +1582,7 @@ async def start_background_jobs():
     asyncio.create_task(_oneshot_publish_lot_nh1_to_shopify())  # 10/24: one-time night publish of lot NH1 to Shopify (skips Shimadzu spectrometer)
     asyncio.create_task(_oneshot_publish_lot_rb9_to_shopify())  # 11/3: one-time night publish of lot RB9 to Shopify (skips CAT/Caterpillar)
     asyncio.create_task(_oneshot_check_items_20261118())  # 11/18 read-only check
-    asyncio.create_task(_oneshot_ebay_end_audit_20261128())  # 11/28 read-only: why did no-order listings end
+    asyncio.create_task(ebay_end_audit_worker())  # 11/28: daily read-only ended-listing audit (🕵️ Ended tab)
     asyncio.create_task(_oneshot_strip_item_specifics_20261118())  # 11/18: strip 67 eBay listings to Brand+MPN
     asyncio.create_task(_oneshot_strip_item_specifics_20261118(["405914680036"], "ITEM_SPECIFICS_STRIP_20261118_LEATHERMAN"))  # retry after duplicate ended
     asyncio.create_task(_oneshot_shopify_google_attrs_backfill())  # 10/16: one-time brand+condition backfill from eBay to Shopify
@@ -19849,3 +19849,211 @@ async def google_ads_page(request: Request):
     return templates.TemplateResponse("google_ads.html", {"request": request, "is_admin": nav["is_admin"],
         "account_label": nav["account_label"], "active_tab": "google_ads",
         "show_setup": show_setup, "ingest_token": token, "ingest_url": ingest_url})
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 11/28: Ended-listing audit (🕵️ Ended tab). READ-ONLY against eBay.
+# Every listing that leaves Active with no order gets one GetItem to record
+# WHY it ended (seller EndingReason vs eBay deleted/hidden), and eBay's own
+# messages to the seller are pulled daily. Writes only ebay_end_audit +
+# ebay_removal_messages. Runs once a day (~25 GetItem calls on a normal day).
+# ═══════════════════════════════════════════════════════════════════════
+END_AUDIT_POLICY_RE = r"(remov|hid |hidden|violat|policy|restrict|counterfeit|vero|intellectual|taken down|manipulat)"
+_end_audit_state = {"running": False, "last": None}
+
+def _end_audit_verdict(resp: dict, last_live=None) -> dict:
+    """Turns a GetItem response into audit fields + verdict."""
+    import json as _json
+    from datetime import date as _date
+    out = {"ebay_ack": resp.get("Ack")}
+    errs = _json.dumps(resp.get("Errors")) if resp.get("Errors") else ""
+    item = resp.get("Item") or {}
+    hidden = ("21920397" in errs) or ("hidden" in errs.lower())
+    if resp.get("Ack") in ("Success", "Warning") and item:
+        ss = item.get("SellingStatus") or {}
+        ld = item.get("ListingDetails") or {}
+        out.update({"ebay_status": ss.get("ListingStatus"), "ending_reason": ld.get("EndingReason"),
+                    "end_time": ld.get("EndTime"), "quantity_sold": _safe_int(ss.get("QuantitySold")),
+                    "error": errs[:1000] or None})
+        if hidden:
+            out["verdict"] = "hidden"
+        elif out["ending_reason"]:
+            out["verdict"] = "ended_by_seller"
+        elif (out["quantity_sold"] or 0) > 0 and out["ebay_status"] == "Completed":
+            out["verdict"] = "sold_missing_order"
+        elif out["ebay_status"] == "Active":
+            out["verdict"] = "active_on_ebay"
+        else:
+            out["verdict"] = "no_seller_reason"
+    else:
+        out["error"] = errs[:1000]
+        if hidden:
+            out["verdict"] = "hidden"
+        elif '"17"' in errs:
+            # eBay purges ended listings ~90 days after they end; inside that
+            # window "deleted" means eBay removed it, not normal aging.
+            try:
+                recent = last_live and (_date.today() - _date.fromisoformat(str(last_live)[:10])).days < 85
+            except Exception:
+                recent = False
+            out["verdict"] = "deleted_by_ebay" if recent else "aged_out"
+        else:
+            out["verdict"] = "check_failed"
+    return out
+
+def _end_audit_run(biz_id: str, recheck_all: bool = False) -> dict:
+    import time as _time, re as _re
+    import requests as _req
+    import xml.etree.ElementTree as ET
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    token = get_ebay_access_token(biz_id)
+
+    def _all(q_fn):
+        rows, start = [], 0
+        while True:
+            chunk = q_fn().range(start, start + 999).execute().data or []
+            rows += chunk
+            if len(chunk) < 1000:
+                return rows
+            start += 1000
+
+    ended = _all(lambda: supabase.table("ebay_listing_status")
+                 .select("item_id,title,sku,sku_override,price,listing_status")
+                 .eq("business_id", biz_id).in_("listing_status", ["Ended", "Unsold", "Completed"]))
+    sold_ids = {str(r["legacy_item_id"]) for r in _all(lambda: supabase.table("orders")
+                .select("legacy_item_id").not_.is_("legacy_item_id", "null"))}
+    audited = {r["item_id"]: r for r in _all(lambda: supabase.table("ebay_end_audit").select("item_id,verdict"))}
+    recheck = {"hidden", "active_on_ebay", "check_failed", "sold_missing_order"}
+    cands = [r for r in ended if str(r["item_id"]) not in sold_ids and
+             (recheck_all or str(r["item_id"]) not in audited or audited[str(r["item_id"])]["verdict"] in recheck)]
+    # a "sold_missing_order" row whose order has since synced is resolved
+    for iid, a in audited.items():
+        if a["verdict"] == "sold_missing_order" and iid in sold_ids:
+            supabase.table("ebay_end_audit").update({"verdict": "sold"}).eq("item_id", iid).execute()
+
+    summary = {"checked": 0, "new_flags": 0}
+    for r in cands[:400]:
+        iid = str(r["item_id"])
+        snap = (supabase.table("active_listings_daily_snapshot").select("snapshot_date").eq("item_id", iid)
+                .order("snapshot_date", desc=True).limit(1).execute().data or [])
+        last_live = snap[0]["snapshot_date"] if snap else None
+        out = {"item_id": iid, "business_id": biz_id, "title": r.get("title"),
+               "sku": r.get("sku_override") or r.get("sku"), "price": r.get("price"),
+               "db_status": r.get("listing_status"), "last_live": last_live,
+               "checked_at": _dt.now(_tz.utc).isoformat()}
+        try:
+            resp = _ebay_get_item_status(token, iid)
+            if "518" in str(resp.get("Errors") or ""):
+                summary["stopped"] = "eBay call limit"; break
+            out.update(_end_audit_verdict(resp, last_live))
+        except Exception as e:
+            out.update({"error": str(e)[:1000], "verdict": "check_failed"})
+        if out["verdict"] not in ("ended_by_seller", "aged_out") and audited.get(iid, {}).get("verdict") != out["verdict"]:
+            summary["new_flags"] += 1
+        supabase.table("ebay_end_audit").upsert(out).execute()
+        summary["checked"] += 1
+        _time.sleep(0.3)
+
+    # eBay's own messages (last 3 days; full history was pulled 11/28)
+    end = _dt.now(_tz.utc); begin = end - _td(days=3)
+    body = ('<?xml version="1.0" encoding="utf-8"?>'
+            '<GetMyMessagesRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+            f'<RequesterCredentials><eBayAuthToken>{token}</eBayAuthToken></RequesterCredentials>'
+            '<DetailLevel>ReturnHeaders</DetailLevel>'
+            f'<StartTime>{begin.strftime("%Y-%m-%dT%H:%M:%S.000Z")}</StartTime>'
+            f'<EndTime>{end.strftime("%Y-%m-%dT%H:%M:%S.000Z")}</EndTime>'
+            '</GetMyMessagesRequest>')
+    try:
+        rr = _req.post("https://api.ebay.com/ws/api.dll", headers={
+            "X-EBAY-API-COMPATIBILITY-LEVEL": "1193", "X-EBAY-API-CALL-NAME": "GetMyMessages",
+            "X-EBAY-API-SITEID": "0", "Content-Type": "text/xml"}, data=body.encode("utf-8"), timeout=60)
+        resp = _ebay_xml_to_dict(ET.fromstring(rr.content))
+        msgs = ((resp.get("Messages") or {}).get("Message")) or []
+        if isinstance(msgs, dict):
+            msgs = [msgs]
+        for m in msgs:
+            if str(m.get("Sender") or "").lower() != "ebay":
+                continue
+            supabase.table("ebay_removal_messages").upsert({
+                "message_id": str(m.get("MessageID")), "business_id": biz_id, "sender": m.get("Sender"),
+                "subject": m.get("Subject"), "receive_date": m.get("ReceiveDate"),
+                "item_id": m.get("ItemID"), "message_type": m.get("MessageType")}).execute()
+            if _re.search(END_AUDIT_POLICY_RE, str(m.get("Subject") or ""), _re.I):
+                summary["new_flags"] += 1
+    except Exception as e:
+        summary["messages_error"] = str(e)[:300]
+    summary["ran_at"] = _dt.now(_tz.utc).isoformat()
+    save_ebay_setting(biz_id, "EBAY_END_AUDIT_LAST_RUN", summary["ran_at"])
+    return summary
+
+async def ebay_end_audit_worker():
+    """Once a day, read-only. Skips if it already ran in the last 20h (survives redeploys)."""
+    import asyncio
+    from datetime import datetime as _dt, timezone as _tz
+    await asyncio.sleep(900)
+    biz_id = "e6aa8f2d-4e17-4b88-b511-2cffd3c2168d"
+    while True:
+        try:
+            last = get_ebay_settings(biz_id).get("EBAY_END_AUDIT_LAST_RUN")
+            age_h = (_dt.now(_tz.utc) - _dt.fromisoformat(last.replace("Z", "+00:00"))).total_seconds() / 3600 if last else 999
+            if age_h >= 20 and not _end_audit_state["running"]:
+                _end_audit_state["running"] = True
+                try:
+                    _end_audit_state["last"] = await asyncio.to_thread(_end_audit_run, biz_id)
+                    print(f"[end-audit-worker] {_end_audit_state['last']}")
+                finally:
+                    _end_audit_state["running"] = False
+        except Exception as e:
+            _end_audit_state["running"] = False
+            print(f"[end-audit-worker] error: {e}")
+        await asyncio.sleep(3600)
+
+@app.get("/api/end-audit")
+async def end_audit_data(request: Request, response: Response):
+    import re as _re
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    response.headers["Cache-Control"] = "no-store"
+    rows, start = [], 0
+    while True:
+        chunk = (supabase.table("ebay_end_audit").select("*").order("last_live", desc=True, nullsfirst=False)
+                 .range(start, start + 999).execute().data or [])
+        rows += chunk
+        if len(chunk) < 1000:
+            break
+        start += 1000
+    msgs = (supabase.table("ebay_removal_messages").select("receive_date,subject,item_id")
+            .order("receive_date", desc=True).limit(5000).execute().data or [])
+    policy = [m for m in msgs if _re.search(END_AUDIT_POLICY_RE, m.get("subject") or "", _re.I)
+              and "feedback" not in (m.get("subject") or "").lower()]
+    return {"rows": rows, "policy_messages": policy, "running": _end_audit_state["running"],
+            "last_run": get_ebay_settings(business_id).get("EBAY_END_AUDIT_LAST_RUN")}
+
+@app.post("/api/end-audit/run")
+async def end_audit_run_now(request: Request):
+    import asyncio
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    if _end_audit_state["running"]:
+        return {"ok": True, "already_running": True}
+    async def _go():
+        _end_audit_state["running"] = True
+        try:
+            _end_audit_state["last"] = await asyncio.to_thread(_end_audit_run, business_id)
+        except Exception as e:
+            print(f"[end-audit] manual run failed: {e}")
+        finally:
+            _end_audit_state["running"] = False
+    asyncio.create_task(_go())
+    return {"ok": True}
+
+@app.get("/end-audit", response_class=HTMLResponse)
+async def end_audit_page(request: Request):
+    nav = get_nav_context(request)
+    if nav is None:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse("/login", status_code=302)
+    return templates.TemplateResponse("end_audit.html", {"request": request, "is_admin": nav["is_admin"],
+        "account_label": nav["account_label"], "active_tab": "end_audit"})
