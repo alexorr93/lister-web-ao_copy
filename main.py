@@ -58,6 +58,7 @@ def _install_auto_pagination():
         "weekly_sales": "business_id,week_start",
         "finance_uncategorized_order_skus": None, "listings_sku_backup_20260726": None,
         "shopify_ebay_qty_reconcile": None,
+        "ebay_end_audit": "item_id", "ebay_removal_messages": "message_id",
     }
 
     def _ensure_order(self):
