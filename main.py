@@ -975,6 +975,145 @@ async def _oneshot_check_items_20261118():
     except Exception as e:
         print(f"[item-check] failed: {e}")
 
+async def _oneshot_ebay_end_audit_20261128():
+    """ONE-SHOT READ-ONLY (11/28 per owner): audit every listing that left Active with
+    no order, to separate seller-ended from eBay-removed. Two eBay read calls only:
+      1) GetItem per candidate -> ListingStatus, ListingDetails.EndingReason
+         (only set when the SELLER ends early), EndTime, QuantitySold.
+      2) GetMyMessages headers for the last 180 days (15-day windows), keeping
+         messages from eBay itself (removal / policy notices).
+    Writes ONLY to ebay_end_audit + ebay_removal_messages. Never revises/ends anything."""
+    import asyncio, json as _json, time as _time
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    await asyncio.sleep(120)
+    biz_id = "e6aa8f2d-4e17-4b88-b511-2cffd3c2168d"
+    flag_key = "EBAY_END_AUDIT_20261128"
+    try:
+        if (supabase.table("app_settings").select("value").eq("key", flag_key).limit(1).execute()).data:
+            return
+    except Exception as e:
+        print(f"[end-audit] flag check failed: {e}"); return
+
+    def _work():
+        import requests as _req
+        import xml.etree.ElementTree as ET
+        token = get_ebay_access_token(biz_id)
+
+        # --- candidates: non-Active rows with no order on that item id (paginated) ---
+        rows, start = [], 0
+        while True:
+            chunk = (supabase.table("ebay_listing_status")
+                     .select("item_id,title,sku,sku_override,price,listing_status")
+                     .in_("listing_status", ["Ended", "Unsold", "Completed"])
+                     .range(start, start + 999).execute()).data or []
+            rows += chunk
+            if len(chunk) < 1000:
+                break
+            start += 1000
+        sold_ids, start = set(), 0
+        while True:
+            chunk = (supabase.table("orders").select("legacy_item_id")
+                     .not_.is_("legacy_item_id", "null").range(start, start + 999).execute()).data or []
+            sold_ids |= {str(r["legacy_item_id"]) for r in chunk}
+            if len(chunk) < 1000:
+                break
+            start += 1000
+        cands = [r for r in rows if str(r["item_id"]) not in sold_ids]
+        print(f"[end-audit] {len(cands)} candidates")
+
+        summary = {"candidates": len(cands), "checked": 0, "errors": 0, "messages": 0}
+        for r in cands:
+            iid = str(r["item_id"])
+            out = {"item_id": iid, "business_id": biz_id, "title": r.get("title"),
+                   "sku": r.get("sku_override") or r.get("sku"), "price": r.get("price"),
+                   "db_status": r.get("listing_status")}
+            try:
+                resp = _ebay_get_item_status(token, iid)
+                ack = resp.get("Ack")
+                out["ebay_ack"] = ack
+                item = resp.get("Item") or {}
+                if ack in ("Success", "Warning") and item:
+                    ss = item.get("SellingStatus") or {}
+                    ld = item.get("ListingDetails") or {}
+                    out["ebay_status"] = ss.get("ListingStatus")
+                    out["ending_reason"] = ld.get("EndingReason")
+                    out["end_time"] = ld.get("EndTime")
+                    out["quantity_sold"] = _safe_int(ss.get("QuantitySold"))
+                    if out["ending_reason"]:
+                        out["verdict"] = "ended_by_seller"
+                    elif (out["quantity_sold"] or 0) > 0 and out["ebay_status"] == "Completed":
+                        out["verdict"] = "sold_out"
+                    elif out["ebay_status"] == "Active":
+                        out["verdict"] = "still_active"
+                    else:
+                        out["verdict"] = "no_seller_reason"
+                else:
+                    out["error"] = _json.dumps(resp.get("Errors"))[:1000]
+                    out["verdict"] = "getitem_error"
+                    summary["errors"] += 1
+                    if "518" in out["error"]:
+                        print("[end-audit] hit call limit, stopping GetItem loop")
+                        supabase.table("ebay_end_audit").upsert(out).execute()
+                        break
+            except Exception as e:
+                out["error"] = str(e)[:1000]; out["verdict"] = "getitem_error"; summary["errors"] += 1
+            try:
+                supabase.table("ebay_end_audit").upsert(out).execute()
+            except Exception as e:
+                print(f"[end-audit] save {iid} failed: {e}")
+            summary["checked"] += 1
+            _time.sleep(0.3)
+
+        # --- eBay's own messages to the seller, last 180 days ---
+        now = _dt.now(_tz.utc)
+        for w in range(12):
+            end = now - _td(days=15 * w)
+            begin = end - _td(days=15)
+            body = ('<?xml version="1.0" encoding="utf-8"?>'
+                    '<GetMyMessagesRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+                    f'<RequesterCredentials><eBayAuthToken>{token}</eBayAuthToken></RequesterCredentials>'
+                    '<DetailLevel>ReturnHeaders</DetailLevel>'
+                    f'<StartTime>{begin.strftime("%Y-%m-%dT%H:%M:%S.000Z")}</StartTime>'
+                    f'<EndTime>{end.strftime("%Y-%m-%dT%H:%M:%S.000Z")}</EndTime>'
+                    '</GetMyMessagesRequest>')
+            try:
+                rr = _req.post("https://api.ebay.com/ws/api.dll", headers={
+                    "X-EBAY-API-COMPATIBILITY-LEVEL": "1193", "X-EBAY-API-CALL-NAME": "GetMyMessages",
+                    "X-EBAY-API-SITEID": "0", "Content-Type": "text/xml"}, data=body.encode("utf-8"), timeout=60)
+                resp = _ebay_xml_to_dict(ET.fromstring(rr.content))
+                if resp.get("Ack") not in ("Success", "Warning"):
+                    print(f"[end-audit] GetMyMessages window {w} failed: {str(resp.get('Errors'))[:300]}")
+                    continue
+                msgs = ((resp.get("Messages") or {}).get("Message")) or []
+                if isinstance(msgs, dict):
+                    msgs = [msgs]
+                for m in msgs:
+                    if str(m.get("Sender") or "").lower() != "ebay":
+                        continue
+                    try:
+                        supabase.table("ebay_removal_messages").upsert({
+                            "message_id": str(m.get("MessageID")), "business_id": biz_id,
+                            "sender": m.get("Sender"), "subject": m.get("Subject"),
+                            "receive_date": m.get("ReceiveDate"), "item_id": m.get("ItemID"),
+                            "message_type": m.get("MessageType")}).execute()
+                        summary["messages"] += 1
+                    except Exception as e:
+                        print(f"[end-audit] save msg failed: {e}")
+            except Exception as e:
+                print(f"[end-audit] GetMyMessages window {w} error: {e}")
+            _time.sleep(0.5)
+        return summary
+
+    try:
+        summary = await asyncio.to_thread(_work)
+    except Exception as e:
+        print(f"[end-audit] fatal: {e}"); return
+    print(f"[end-audit] done: {summary}")
+    try:
+        supabase.table("app_settings").insert({"business_id": biz_id, "key": flag_key, "value": _json.dumps(summary)}).execute()
+    except Exception as e:
+        print(f"[end-audit] could not save flag: {e}")
+
 async def _oneshot_strip_item_specifics_20261118(IDS=None, flag_key="ITEM_SPECIFICS_STRIP_20261118"):
     """ONE-SHOT (11/18 per owner, after a search-manipulation takedown): strip the item
     specifics on 67 live eBay listings down to Brand + MPN (+ Manufacturer Part Number
@@ -1443,6 +1582,7 @@ async def start_background_jobs():
     asyncio.create_task(_oneshot_publish_lot_nh1_to_shopify())  # 10/24: one-time night publish of lot NH1 to Shopify (skips Shimadzu spectrometer)
     asyncio.create_task(_oneshot_publish_lot_rb9_to_shopify())  # 11/3: one-time night publish of lot RB9 to Shopify (skips CAT/Caterpillar)
     asyncio.create_task(_oneshot_check_items_20261118())  # 11/18 read-only check
+    asyncio.create_task(_oneshot_ebay_end_audit_20261128())  # 11/28 read-only: why did no-order listings end
     asyncio.create_task(_oneshot_strip_item_specifics_20261118())  # 11/18: strip 67 eBay listings to Brand+MPN
     asyncio.create_task(_oneshot_strip_item_specifics_20261118(["405914680036"], "ITEM_SPECIFICS_STRIP_20261118_LEATHERMAN"))  # retry after duplicate ended
     asyncio.create_task(_oneshot_shopify_google_attrs_backfill())  # 10/16: one-time brand+condition backfill from eBay to Shopify
