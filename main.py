@@ -20018,7 +20018,7 @@ async def end_audit_data(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     rows, start = [], 0
     while True:
-        chunk = (supabase.table("ebay_end_audit").select("*").order("last_live", desc=True, nullsfirst=False)
+        chunk = (supabase.table("ebay_end_audit").select("*").order("item_id")
                  .range(start, start + 999).execute().data or [])
         rows += chunk
         if len(chunk) < 1000:
