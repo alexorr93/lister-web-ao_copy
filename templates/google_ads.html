@@ -69,6 +69,7 @@ details.setup pre { background:#0f172a; border:1px solid var(--border); border-r
     <pre id="script">// Lister — Google Ads daily spend push
 var LISTER_URL = '{{ ingest_url }}';
 var LISTER_TOKEN = '{{ ingest_token }}';
+var ALERT_EMAIL = '{{ alert_email }}';  // budget-used-up alert goes here
 
 function main() {
   var tz = AdsApp.currentAccount().getTimeZone();
@@ -108,13 +109,39 @@ function main() {
       conversions: c.metrics.conversions, conv_value: c.metrics.conversionsValue});
   }
 
+  // Today's spend vs each daily budget (shared budgets grouped) -- Lister decides
+  // whether it's newly used up and only alerts once per budget per day.
+  var budgets = {};
+  var it3 = AdsApp.search(
+    "SELECT campaign.name, campaign_budget.resource_name, campaign_budget.name, campaign_budget.amount_micros, " +
+    "metrics.cost_micros FROM campaign WHERE segments.date = '" + to + "' AND campaign.status = 'ENABLED'");
+  while (it3.hasNext()) {
+    var b = it3.next();
+    var key = b.campaignBudget.resourceName;
+    var e = budgets[key] || (budgets[key] = {budget_id: key, name: b.campaignBudget.name,
+      amount_micros: Number(b.campaignBudget.amountMicros || 0), cost_micros: 0, campaigns: []});
+    e.cost_micros += Number(b.metrics.costMicros || 0);
+    e.campaigns.push(b.campaign.name);
+  }
+  var budgetList = [];
+  for (var k in budgets) budgetList.push(budgets[k]);
+
   var resp = UrlFetchApp.fetch(LISTER_URL, {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: {'X-Ingest-Token': LISTER_TOKEN},
-    payload: JSON.stringify({dates: dates, products: products, campaigns: campaigns})
+    payload: JSON.stringify({dates: dates, products: products, campaigns: campaigns,
+                             budget_date: to, budgets: budgetList})
   });
   if (resp.getResponseCode() !== 200) {
     throw new Error('Lister push failed: ' + resp.getResponseCode() + ' ' + resp.getContentText().slice(0, 300));
+  }
+  var out = JSON.parse(resp.getContentText());
+  if (out.budget_alerts &amp;&amp; out.budget_alerts.length) {
+    var lines = out.budget_alerts.map(function (a) {
+      return a.name + ': $' + a.spent.toFixed(2) + ' spent of $' + a.budget.toFixed(2) + ' (' + a.campaigns.join(', ') + ')';
+    });
+    MailApp.sendEmail(ALERT_EMAIL, 'Google Ads budget used up for today',
+      'As of ' + Utilities.formatDate(now, tz, 'h:mm a') + ' your daily budget is spent -- ads are off until tomorrow.\n\n' + lines.join('\n'));
   }
   Logger.log('Lister: ok ' + resp.getContentText());
 }</pre>

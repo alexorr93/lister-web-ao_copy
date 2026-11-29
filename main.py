@@ -20135,7 +20135,30 @@ async def google_ads_ingest(request: Request):
     save_ebay_setting(biz, "GOOGLE_ADS_LAST_INGEST", datetime.utcnow().isoformat() + "Z")
     if len(dates) >= 30:
         save_ebay_setting(biz, "GOOGLE_ADS_LAST_BACKFILL", datetime.utcnow().isoformat() + "Z")
-    return {"ok": True, "dates": len(dates), "products": len(prods), "campaigns": len(camps)}
+    # Budget-used-up alert (11/29): script sends today's spend per daily budget;
+    # flag each budget at most once per account-day. The script emails whatever
+    # comes back in budget_alerts.
+    import json as _bj
+    budget_alerts = []
+    bdate = str(body.get("budget_date") or "")[:10]
+    if bdate and body.get("budgets"):
+        try:
+            sent = _bj.loads(get_ebay_settings(biz).get("GOOGLE_ADS_BUDGET_ALERTED") or "{}")
+        except Exception:
+            sent = {}
+        done_today = set(sent.get(bdate) or [])
+        for b in body.get("budgets") or []:
+            amt = _n(b.get("amount_micros")) / 1e6
+            spent = _n(b.get("cost_micros")) / 1e6
+            bid = str(b.get("budget_id") or b.get("name") or "")
+            if amt > 0 and spent >= amt * 0.98 and bid not in done_today:
+                done_today.add(bid)
+                budget_alerts.append({"name": b.get("name") or "Budget", "budget": round(amt, 2),
+                                      "spent": round(spent, 2), "campaigns": list(b.get("campaigns") or [])})
+        if budget_alerts:
+            save_ebay_setting(biz, "GOOGLE_ADS_BUDGET_ALERTED", _bj.dumps({bdate: sorted(done_today)}))
+    return {"ok": True, "dates": len(dates), "products": len(prods), "campaigns": len(camps),
+            "budget_alerts": budget_alerts}
 
 @app.get("/api/google-ads/day")
 async def google_ads_day(request: Request, date: str = ""):
@@ -20218,7 +20241,8 @@ async def google_ads_page(request: Request):
     ingest_url = str(request.base_url).rstrip("/").replace("http://", "https://") + "/api/google-ads/ingest"
     return templates.TemplateResponse("google_ads.html", {"request": request, "is_admin": nav["is_admin"],
         "account_label": nav["account_label"], "active_tab": "google_ads",
-        "show_setup": show_setup, "ingest_token": token, "ingest_url": ingest_url})
+        "show_setup": show_setup, "ingest_token": token, "ingest_url": ingest_url,
+        "alert_email": (nav.get("account_label") if "@" in (nav.get("account_label") or "") else "")})
 
 
 # ═══════════════════════════════════════════════════════════════════════
