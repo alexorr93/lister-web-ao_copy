@@ -815,7 +815,9 @@ function renderBizAppChart(data, zoomed) {
       plugins: {
         legend: { labels: { color: '#f1f5f9' } },
         tooltip: { callbacks: {
-          title: items => dates ? fmtDate(dates[items[0].dataIndex]) : (items[0] ? items[0].label : ''),
+          title: items => dates
+            ? fmtDate(dates[items[0].dataIndex]) + ((data.biz_app_filled || [])[items[0].dataIndex] ? ' (filler: no snapshot, interpolated)' : '')
+            : (items[0] ? items[0].label : ''),
           label: ctx => `${ctx.dataset.label}: $${Math.round(ctx.parsed.y).toLocaleString()}`,
         } },
       },

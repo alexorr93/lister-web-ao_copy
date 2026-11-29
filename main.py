@@ -10669,8 +10669,51 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
             biz_cash_yield.append(round(cy, 2))
             biz_inv_app.append(round(ia, 2) if ia is not None else None)
             biz_total.append(round(nba, 2) if nba is not None else None)
+
+        # FILLER for months with no snapshot at all between two real points
+        # (e.g. June 2026: nothing recorded May 1 -> Jul 26). Same convention as
+        # the Inventory Value chart: average of the real points on either side,
+        # placed at that month's last day. Flagged in biz_app_filled so the
+        # tooltip says it's a filler, never presented as a recorded value.
+        import calendar as _cal
+        biz_filled = [False] * len(biz_dates)
+        i = 0
+        while i < len(biz_dates) - 1:
+            a_m = int(biz_dates[i][5:7])
+            b_m = int(biz_dates[i + 1][5:7])
+            missing = [mm for mm in range(a_m + 1, b_m)
+                       if mm not in {int(d[5:7]) for d in biz_dates}]
+            # a point dated the 1st of a month represents the prior month's end,
+            # so May 1 already covers April -- only fill truly uncovered months
+            if missing:
+                import datetime as _d2
+                d_a = _d2.date.fromisoformat(biz_dates[i])
+                d_b = _d2.date.fromisoformat(biz_dates[i + 1])
+                fills = []
+                for mm in missing:
+                    last = _cal.monthrange(int(year_str), mm)[1]
+                    d_f = _d2.date(int(year_str), mm, last)
+                    # weight by elapsed days so the filler sits ON the line
+                    # between the two real points (a plain average placed at
+                    # month-end would draw a fake kink)
+                    t = (d_f - d_a).days / max((d_b - d_a).days, 1)
+                    def _interp(arr):
+                        x, y = arr[i], arr[i + 1]
+                        return round(x + (y - x) * t, 2) if x is not None and y is not None else None
+                    fills.append((month_names[mm - 1], d_f.isoformat(),
+                                  _interp(biz_cash_yield), _interp(biz_inv_app), _interp(biz_total)))
+                for k, (lab, dt, cy_f, ia_f, nba_f) in enumerate(fills, start=1):
+                    biz_labels.insert(i + k, lab)
+                    biz_dates.insert(i + k, dt)
+                    biz_cash_yield.insert(i + k, cy_f)
+                    biz_inv_app.insert(i + k, ia_f)
+                    biz_total.insert(i + k, nba_f)
+                    biz_filled.insert(i + k, True)
+                i += len(fills)
+            i += 1
     except Exception as e:
         import traceback
+        biz_filled = []
         print(f"_compute_monthly_trend_payload: biz-app section failed for business {business_id}: {e}")
         traceback.print_exc()
         biz_labels, biz_dates, biz_cash_yield, biz_inv_app, biz_total = [], [], [], [], []
@@ -10689,6 +10732,7 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
         "dollar_variance": dollar_variance,
         "biz_app_labels": biz_labels,
         "biz_app_dates": biz_dates,
+        "biz_app_filled": biz_filled,
         "biz_app_cash_yield": biz_cash_yield,
         "biz_app_inv_appreciation": biz_inv_app,
         "biz_app_total": biz_total,
