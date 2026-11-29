@@ -10630,6 +10630,7 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
     year_str = now.strftime("%Y")
     month_names = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
     biz_labels = []
+    biz_dates = []  # actual snapshot_date behind each point, so the chart can space points by real time
     biz_cash_yield = []
     biz_inv_app = []
     biz_total = []
@@ -10644,15 +10645,27 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
             m = snap["snapshot_date"][:7]  # "2026-08"
             if m not in monthly_snaps:
                 monthly_snaps[m] = snap
+        # YTD figures are 0 on Jan 1 by definition -- anchor the chart there so
+        # every line starts from the true origin instead of an arbitrary first row.
+        biz_labels.append("Jan")
+        biz_dates.append(f"{year_str}-01-01")
+        biz_cash_yield.append(0.0)
+        biz_inv_app.append(0.0)
+        biz_total.append(0.0)
         for month_num in range(1, 13):
             m_key = f"{year_str}-{month_num:02d}"
             if m_key not in monthly_snaps:
                 continue
             s = monthly_snaps[m_key]
+            if str(s["snapshot_date"])[:10] == f"{year_str}-01-01":
+                continue  # already represented by the Jan 1 origin above
+            if s.get("ytd_net_business_appreciation") is None and s.get("ytd_inventory_appreciation") is None:
+                continue  # empty placeholder row -- would draw a fake drop to zero
             cy = float(s.get("ytd_net_cash_yield") or 0)
             ia = float(s["ytd_inventory_appreciation"]) if s.get("ytd_inventory_appreciation") is not None else None
             nba = float(s["ytd_net_business_appreciation"]) if s.get("ytd_net_business_appreciation") is not None else None
             biz_labels.append(month_names[month_num - 1])
+            biz_dates.append(str(s["snapshot_date"])[:10])
             biz_cash_yield.append(round(cy, 2))
             biz_inv_app.append(round(ia, 2) if ia is not None else None)
             biz_total.append(round(nba, 2) if nba is not None else None)
@@ -10660,7 +10673,7 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
         import traceback
         print(f"_compute_monthly_trend_payload: biz-app section failed for business {business_id}: {e}")
         traceback.print_exc()
-        biz_labels, biz_cash_yield, biz_inv_app, biz_total = [], [], [], []
+        biz_labels, biz_dates, biz_cash_yield, biz_inv_app, biz_total = [], [], [], [], []
 
     return {
         "start": start_str[:7],
@@ -10675,6 +10688,7 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
         "pct_multiple": pct_multiple,
         "dollar_variance": dollar_variance,
         "biz_app_labels": biz_labels,
+        "biz_app_dates": biz_dates,
         "biz_app_cash_yield": biz_cash_yield,
         "biz_app_inv_appreciation": biz_inv_app,
         "biz_app_total": biz_total,
