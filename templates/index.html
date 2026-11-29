@@ -2694,7 +2694,20 @@ function openModal(id) {
       v2StatusEl.style.color = '';
     }
   }
-  document.getElementById('modal').classList.add('open');
+  const modalOverlay = document.getElementById('modal');
+  const wasOpen = modalOverlay.classList.contains('open');
+  modalOverlay.classList.add('open');
+  // Fresh open always starts at the top (photo). The inner .modal box keeps
+  // its own scrollTop between opens, so without this it reopened wherever the
+  // last item was left (e.g. down at Publish). Re-renders of an already-open
+  // modal (after publish, etc.) keep their position.
+  if (!wasOpen) {
+    const box = modalOverlay.querySelector('.modal');
+    if (box) {
+      box.scrollTop = 0;
+      requestAnimationFrame(() => { box.scrollTop = 0; });
+    }
+  }
 }
 
 async function submitToEbayV2(mode) {
