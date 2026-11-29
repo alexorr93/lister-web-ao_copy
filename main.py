@@ -10221,7 +10221,9 @@ async def api_analytics(request: Request, start: str = None, end: str = None):
     if cached is not None:
         return cached
 
-    payload = _compute_analytics_payload(business_id, start_date_str, end_date_str)
+    import asyncio as _aio
+    # run off the event loop: a cold compute here used to freeze the whole app
+    payload = await _aio.to_thread(_compute_analytics_payload, business_id, start_date_str, end_date_str)
     _set_analytics_cache(business_id, "analytics", start_date_str, end_date_str, payload)
     return payload
 
@@ -10451,7 +10453,9 @@ async def api_analytics_monthly_trend(request: Request, start: str = None, end: 
     if cached is not None:
         return cached
 
-    payload = _compute_monthly_trend_payload(business_id, start_str, end_str)
+    import asyncio as _aio
+    # run off the event loop: a cold compute here used to freeze the whole app
+    payload = await _aio.to_thread(_compute_monthly_trend_payload, business_id, start_str, end_str)
     _set_analytics_cache(business_id, "monthly_trend", start_str, end_str, payload)
     return payload
 
