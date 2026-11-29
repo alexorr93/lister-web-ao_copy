@@ -1574,6 +1574,7 @@ async def start_background_jobs():
     asyncio.create_task(ebay_analytics_sync_worker())
     asyncio.create_task(ebay_sync_check_worker())  # 10/19: re-enabled -- discovery only (queues Shopify sales on Sync tab); push stays manual
     asyncio.create_task(inventory_cache_warm_worker())
+    asyncio.create_task(acquisitions_cache_warm_worker())  # Lots page pre-built, inlined on load
     asyncio.create_task(category_picker_warm_worker())
     asyncio.create_task(shopify_sync_auto_refresh_worker())  # 10/19: re-enabled as REFRESH ONLY (fills Sync table); pushes are manual unless SHOPIFY_SYNC_AUTO_PUSH=true
     asyncio.create_task(_oneshot_archive_shopify_duplicates())
@@ -6814,7 +6815,16 @@ async def acquisitions_page(request: Request):
     if nav is None:
         from fastapi.responses import RedirectResponse
         return RedirectResponse("/login", status_code=302)
-    return templates.TemplateResponse("acquisitions.html", {"request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "lots"})
+    # Ship the pre-built Lots table WITH the page (same pattern as Inventory):
+    # acquisitions_cache_warm_worker keeps _acquisitions_page_cache populated,
+    # so the table paints during parse with zero round-trips.
+    import json as _json
+    business_id = require_auth(request)
+    hit = _acquisitions_page_cache.get(business_id) if business_id else None
+    if not hit and business_id:
+        _kick_acquisitions_rebuild(business_id)
+    inline = _json.dumps(hit[1], default=str) if hit else "null"
+    return templates.TemplateResponse("acquisitions.html", {"request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "lots", "inline_acquisitions_json": inline.replace("</", "<\\/")})
 
 @app.get("/inventory", response_class=HTMLResponse)
 async def inventory_page(request: Request):
@@ -8128,11 +8138,8 @@ async def api_remove_everywhere(request: Request, body: dict = Body(...)):
         pass
     return {"results": results}
 
-@app.get("/api/acquisitions")
-async def list_acquisitions(request: Request):
-    business_id = require_auth(request)
-    if not business_id:
-        raise HTTPException(401, "Unauthorized")
+def _build_acquisitions_payload(business_id: str) -> dict:
+    """Full Lots-page payload. Pure DB reads -- safe to run in a thread."""
     res = supabase.table("acquisitions").select("*").eq("business_id", business_id)\
         .order("date", desc=True).execute()
     acquisitions = res.data or []
@@ -8288,6 +8295,65 @@ async def list_acquisitions(request: Request):
     }
 
     return {"acquisitions": acquisitions, "uncategorized": uncategorized}
+
+_acquisitions_page_cache = {}  # business_id -> (built_at_epoch, payload)
+
+def _rebuild_acquisitions_cache(business_id: str) -> dict:
+    import time as _t
+    payload = _build_acquisitions_payload(business_id)
+    _acquisitions_page_cache[business_id] = (_t.time(), payload)
+    return payload
+
+def _kick_acquisitions_rebuild(business_id: str):
+    """Rebuild in the background; never blocks a request."""
+    import threading
+    key = f"{business_id}:rebuilding"
+    if _acquisitions_page_cache.get(key):
+        return
+    _acquisitions_page_cache[key] = True
+    def _run():
+        try:
+            _rebuild_acquisitions_cache(business_id)
+        except Exception as e:
+            print(f"acquisitions cache rebuild failed for {business_id}: {e}")
+        finally:
+            _acquisitions_page_cache.pop(key, None)
+    threading.Thread(target=_run, daemon=True).start()
+
+@app.get("/api/acquisitions")
+async def list_acquisitions(request: Request, refresh: int = 0):
+    """Served from the pre-built in-memory cache (kept warm by
+    acquisitions_cache_warm_worker) so the Lots page never waits on a build.
+    ?refresh=1 (used right after the user edits something) rebuilds now so
+    the edit shows immediately; it runs in a thread so it can't freeze the app."""
+    import asyncio as _aio, time as _t
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    hit = _acquisitions_page_cache.get(business_id)
+    if hit and not refresh:
+        if _t.time() - hit[0] > 5 * 60:
+            _kick_acquisitions_rebuild(business_id)  # stale-while-revalidate
+        return hit[1]
+    return await _aio.to_thread(_rebuild_acquisitions_cache, business_id)
+
+async def acquisitions_cache_warm_worker():
+    """Builds every business's Lots payload ~10s after boot, then refreshes
+    every 5 min, so opening the Lots page is always an instant cached hit."""
+    import asyncio as _aio
+    await _aio.sleep(10)
+    while True:
+        try:
+            biz_res = supabase.table("businesses").select("id").execute()
+            for b in (biz_res.data or []):
+                try:
+                    await _aio.to_thread(_rebuild_acquisitions_cache, b["id"])
+                except Exception as e:
+                    print(f"acquisitions_cache_warm_worker: {b['id']} failed: {e}")
+        except Exception as e:
+            print(f"acquisitions_cache_warm_worker error: {e}")
+        await _aio.sleep(5 * 60)
+
 
 @app.post("/api/acquisitions")
 async def create_acquisition(request: Request, body: AcquisitionCreate):

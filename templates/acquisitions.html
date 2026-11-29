@@ -495,7 +495,7 @@ async function editCell(td, id, field, inputType) {
       document.getElementById('upload-status').textContent = data.recalc_error
         ? `⚠️ Saved, but recalc failed: ${data.recalc_error}`
         : '✅ Field updated and recalculated.';
-      loadAcquisitions();
+      loadAcquisitions(true);
     } catch(e) {
       td.textContent = orig;
       document.getElementById('upload-status').textContent = `❌ ${e.message}`;
@@ -515,7 +515,7 @@ async function undoLastEdit() {
     document.getElementById('upload-status').textContent = data.restored
       ? `✅ Restored ${data.restored} row(s) to their previous values.`
       : 'Nothing to undo.';
-    loadAcquisitions();
+    loadAcquisitions(true);
   } catch(e) {
     document.getElementById('upload-status').textContent = `❌ ${e.message}`;
   }
@@ -578,7 +578,7 @@ async function submitCashPmt() {
     if (!r.ok) throw new Error(data.detail || 'Failed');
     statusEl.textContent = `✅ Added. ${sku}'s total cash is now $${data.new_total_cash.toLocaleString()}.`;
     statusEl.style.color = '#22c55e';
-    loadAcquisitions();
+    loadAcquisitions(true);
     setTimeout(closeAddCashPmtModal, 1200);
   } catch(e) {
     statusEl.textContent = `❌ ${e.message}`;
@@ -593,7 +593,7 @@ async function recalculate() {
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || 'Failed');
     document.getElementById('upload-status').textContent = `✅ Recalculated ${data.updated} row(s).`;
-    loadAcquisitions();
+    loadAcquisitions(true);
   } catch(e) {
     document.getElementById('upload-status').textContent = `❌ ${e.message}`;
   }
@@ -609,9 +609,11 @@ async function syncAndRecalculate() {
   await syncActiveListings();
 }
 
-async function loadAcquisitions() {
-  const r = await fetch('/api/acquisitions');
-  const data = await r.json();
+// Lots table arrives pre-built inside the page HTML (server keeps it warm),
+// so it paints instantly. After an edit we ask for a fresh rebuild (refresh=1);
+// otherwise a quiet background swap every 20 min and when the tab regains focus.
+const INLINE_ACQUISITIONS = {{ inline_acquisitions_json | safe }};
+function applyAcquisitionsData(data) {
   acquisitions = data.acquisitions || [];
   uncategorized = data.uncategorized || {active_listings_value: 0, active_listings_count: 0, sales_total: 0, items: []};
   const syncedAt = acquisitions.find(a => a.active_listings_synced_at)?.active_listings_synced_at;
@@ -619,6 +621,12 @@ async function loadAcquisitions() {
     ? 'Active listings last synced: ' + new Date(syncedAt).toLocaleString()
     : 'Active listings never synced — click Sync & Recalculate, or wait for tonight\'s automatic sync';
   renderTable();
+}
+
+async function loadAcquisitions(refresh) {
+  const r = await fetch('/api/acquisitions' + (refresh ? '?refresh=1' : ''), {cache: 'no-store'});
+  const data = await r.json();
+  applyAcquisitionsData(data);
 }
 
 async function syncActiveListings(force) {
@@ -654,7 +662,7 @@ async function pollActiveListingsSync() {
       document.getElementById('active-listings-synced').textContent = data.result.error
         ? `❌ ${data.result.error}`
         : `✅ Synced ${data.result.checked} active listing(s).`;
-      loadAcquisitions();
+      loadAcquisitions(true);
     }
   } catch(e) {
     document.getElementById('active-listings-synced').textContent = `❌ ${e.message}`;
@@ -775,7 +783,7 @@ async function addAcquisition() {
   document.getElementById('new-cost').value = '';
   document.getElementById('new-cash').value = '';
   document.getElementById('new-freight-other').value = '';
-  loadAcquisitions();
+  loadAcquisitions(true);
 }
 
 async function uploadCsv() {
@@ -789,14 +797,27 @@ async function uploadCsv() {
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || 'Upload failed');
     document.getElementById('upload-status').textContent = `✅ Imported ${data.inserted} row(s)${data.skipped ? ', ' + data.skipped + ' skipped' : ''}.`;
-    loadAcquisitions();
+    loadAcquisitions(true);
   } catch(e) {
     document.getElementById('upload-status').textContent = `❌ ${e.message}`;
   }
   input.value = '';
 }
 
-loadAcquisitions();
+if (INLINE_ACQUISITIONS && INLINE_ACQUISITIONS.acquisitions) {
+  applyAcquisitionsData(INLINE_ACQUISITIONS);
+} else {
+  loadAcquisitions();
+}
+function backgroundLotsRefresh() {
+  // never swap the table out from under an edit in progress
+  if (document.hidden || editMode) return;
+  const a = document.activeElement;
+  if (a && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA') && a.closest('table')) return;
+  loadAcquisitions().catch(() => {});
+}
+setInterval(backgroundLotsRefresh, 20 * 60 * 1000);
+document.addEventListener('visibilitychange', backgroundLotsRefresh);
 </script>
 </body>
 </html>
