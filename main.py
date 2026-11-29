@@ -2996,6 +2996,107 @@ async def ebay_sync_push_to_shopify(body: EbaySyncPush, request: Request):
     supabase.table("ebay_quantity_push_log").insert(log_row).execute()
     return {"ok": True, "shopify_variant_id": body.shopify_variant_id, "new_available_qty": ebay_available}
 
+@app.post("/api/ebay-sync/push-both")
+async def ebay_sync_push_both(body: EbaySyncPush, request: Request):
+    """11/29: "eBay was right" option. Sets BOTH platforms to eBay's live
+    available qty minus the Shopify sale (queue qty_sold). The two other
+    buttons each copy one side to the other, so with eBay 3 / Shopify 1 /
+    sold 1 the only choices were 1 or 3 -- neither is the real 2 left when
+    eBay's count was the correct one. Same discipline as the other pushes:
+    confirmed HDID only, live eBay re-read right before writing, pending
+    queue row required (so the sale can't be subtracted twice)."""
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    import asyncio, datetime as _dt
+    import requests as _req
+
+    match = ((supabase.table("inventory_match").select("ebay_id,shopify_id,title,hd_id")
+              .eq("business_id", business_id).eq("shopify_id", body.shopify_variant_id).execute()).data or [None])[0]
+    if not match or not match.get("hd_id") or not match.get("ebay_id"):
+        raise HTTPException(400, "No confirmed HDID match for this Shopify variant — refusing to push.")
+    qrows = (supabase.table("ebay_sync_queue").select("id,qty_sold")
+             .eq("business_id", business_id).eq("shopify_variant_id", body.shopify_variant_id)
+             .eq("status", "pending").execute()).data or []
+    if not qrows:
+        raise HTTPException(409, "No pending sale for this item (already pushed or removed) — refusing so the sale isn't subtracted twice.")
+    qty_sold_shopify = sum(int(r.get("qty_sold") or 0) for r in qrows)
+    ebay_item_id = match["ebay_id"]
+    log_row = {"business_id": business_id, "ebay_item_id": str(ebay_item_id),
+               "shopify_variant_id": str(body.shopify_variant_id), "title": match.get("title") or "",
+               "requested_available_qty": 0}
+
+    ebay_token = await asyncio.to_thread(get_ebay_access_token, business_id)
+    try:
+        status_resp = await asyncio.to_thread(_ebay_get_item_status, ebay_token, ebay_item_id)
+    except Exception as e:
+        raise HTTPException(502, f"Could not check eBay's live listing status: {e}")
+    item = status_resp.get("Item") or {}
+    ss = item.get("SellingStatus") or {}
+    if status_resp.get("Ack") not in ("Success", "Warning") or ss.get("ListingStatus") != "Active":
+        raise HTTPException(409, f"eBay listing {ebay_item_id} is not currently Active — refusing to push.")
+    quantity_sold = _safe_int(ss.get("QuantitySold")) or 0
+    ebay_available = max((_safe_int(item.get("Quantity")) or 0) - quantity_sold, 0)
+    target = max(ebay_available - qty_sold_shopify, 0)
+    log_row.update({"requested_available_qty": target, "live_quantity_sold": quantity_sold, "new_total_qty_sent": target})
+
+    # Shopify first (if this fails, nothing has changed anywhere)
+    try:
+        settings = get_ebay_settings(business_id)
+        domain = (settings.get("SHOPIFY_STORE_DOMAIN", "") or "").strip().replace("https://", "").replace("http://", "").strip("/")
+        if not domain:
+            raise Exception("Shopify not connected")
+        shopify_token = await asyncio.to_thread(get_shopify_access_token, business_id)
+        sp_headers = {"X-Shopify-Access-Token": shopify_token, "Content-Type": "application/json"}
+        location_id = await asyncio.to_thread(_get_shopify_primary_location_id, domain, sp_headers)
+        if not location_id:
+            raise Exception("Could not determine Shopify location")
+        variant_data = await asyncio.to_thread(_fetch_shopify_variants_by_ids, domain, shopify_token, location_id, [str(body.shopify_variant_id)])
+        inv_item_id = (variant_data.get(str(body.shopify_variant_id)) or {}).get("inventory_item_id")
+        if not inv_item_id:
+            raise Exception(f"Could not resolve Shopify variant {body.shopify_variant_id}")
+        mutation = {
+            "query": """mutation setQty($input: InventorySetQuantitiesInput!) {
+                inventorySetQuantities(input: $input) { userErrors { field message } } }""",
+            "variables": {"input": {"reason": "correction", "name": "available", "ignoreCompareQuantity": True,
+                "quantities": [{"inventoryItemId": inv_item_id, "locationId": location_id, "quantity": target}]}},
+        }
+        r = await asyncio.to_thread(_req.post, f"https://{domain}/admin/api/2024-10/graphql.json", headers=sp_headers, json=mutation, timeout=20)
+        resp = r.json() if r.status_code == 200 else {}
+        errs = resp.get("errors") or ((resp.get("data") or {}).get("inventorySetQuantities") or {}).get("userErrors") or []
+        if r.status_code != 200 or errs:
+            raise Exception("; ".join(str(e.get("message", e)) for e in errs) or f"HTTP {r.status_code}")
+        log_row["shopify_status"] = "success"
+    except Exception as e:
+        log_row.update({"shopify_status": "error", "shopify_error": str(e), "ebay_status": "not_touched"})
+        supabase.table("ebay_quantity_push_log").insert(log_row).execute()
+        raise HTTPException(502, f"Shopify update failed (nothing changed): {e}")
+    try:
+        supabase.table("shopify_inventory").update({"quantity": target}).eq("business_id", business_id).eq("id", str(body.shopify_variant_id)).execute()
+    except Exception as e:
+        print(f"push-both: local shopify_inventory update failed: {e}")
+
+    # eBay
+    try:
+        if target <= 0:
+            await asyncio.to_thread(_ebay_end_item, business_id, ebay_item_id, "NotAvailable")
+            final_status = await asyncio.to_thread(_live_check_ebay_listing_status, business_id, ebay_item_id)
+            log_row["ebay_status"] = f"success_ended ({final_status})"
+        else:
+            await asyncio.to_thread(_ebay_revise_quantity_only, business_id, ebay_item_id, target)
+            log_row["ebay_status"] = "success"
+            supabase.table("ebay_listing_status").update({"quantity": target + quantity_sold, "quantity_available": target}) \
+                .eq("business_id", business_id).eq("item_id", ebay_item_id).execute()
+    except Exception as e:
+        log_row.update({"ebay_status": "error", "ebay_error": str(e)})
+        supabase.table("ebay_quantity_push_log").insert(log_row).execute()
+        raise HTTPException(502, f"Shopify set to {target}, but eBay update failed: {e}")
+
+    supabase.table("ebay_sync_queue").update({"status": "pushed", "pushed_at": _dt.datetime.utcnow().isoformat(),
+        "new_available_qty": target}).in_("id", [q["id"] for q in qrows]).execute()
+    supabase.table("ebay_quantity_push_log").insert(log_row).execute()
+    return {"ok": True, "new_available_qty": target}
+
 async def shopify_shipping_rule_worker():
     """Fully independent, fully automatic -- no button, and by DESIGN never
     calls eBay at all (explicit instruction: this must never be bundled with

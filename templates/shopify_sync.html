@@ -800,6 +800,9 @@ function renderEbaySyncTable() {
   ebaySyncRows.forEach((row, idx) => {
     const toEbay = row.shopify_qty;
     const toShopify = row.ebay_qty;
+    // "eBay was right": eBay's count minus the Shopify sale. Only offered when it
+    // differs from "Set eBay qty" (otherwise both buttons would do the same thing).
+    const toBoth = (row.ebay_qty != null && row.qty_sold != null) ? Math.max(row.ebay_qty - row.qty_sold, 0) : null;
     const notActive = row.live_listing_status && row.live_listing_status !== 'Active';
     let actionCell;
     // Only rows loaded from the automatic queue have a real ebay_sync_queue
@@ -809,7 +812,9 @@ function renderEbaySyncTable() {
       ? `<a href="#" onclick="event.preventDefault();dismissEbaySyncRow(${idx})" class="muted" style="font-size:11px;text-decoration:underline;">Remove from list</a>`
       : '';
     if (row.pushed) {
-      actionCell = row.pushedDirection === 'shopify'
+      actionCell = row.pushedDirection === 'both'
+        ? `<span class="synced-badge">✔ Both set to ${row.new_available_qty}</span>`
+        : row.pushedDirection === 'shopify'
         ? `<span class="synced-badge">✔ Shopify set to ${row.new_available_qty}</span>`
         : `<span class="synced-badge">✔ eBay set to ${row.new_available_qty}</span>`;
     } else if (row.status === 'unmatched' && !row.ebay_item_id) {
@@ -826,7 +831,7 @@ function renderEbaySyncTable() {
       const unmatchedNote = row.status === 'unmatched' ? `<span class="muted" style="font-size:11px;">⚠ No confirmed match — title-matched, double-check before pushing</span>` : '';
       actionCell = `<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
         <button class="btn btn-primary" style="padding:6px 12px;font-size:12px;margin:0;" onclick="pushOneToEbay(${idx})">Set eBay qty to ${toEbay != null ? toEbay : '?'}</button>
-        <button class="btn" style="padding:6px 12px;font-size:12px;margin:0;" onclick="pushOneToShopify(${idx})">Set Shopify qty to ${toShopify != null ? toShopify : '?'}</button>
+        ${(toBoth != null && toBoth !== toEbay) ? `<button class="btn" style="padding:6px 12px;font-size:12px;margin:0;" onclick="pushBoth(${idx})">Set both to ${toBoth}</button>` : ''}
         ${unmatchedNote}
         ${dismissLink}
       </div>`;
@@ -883,6 +888,29 @@ async function pushOneToShopify(idx) {
     if (!r.ok) throw new Error(data.detail || 'Failed');
     row.pushed = true;
     row.pushedDirection = 'shopify';
+    row.new_available_qty = data.new_available_qty;
+    renderEbaySyncTable();
+  } catch(e) {
+    cell.innerHTML = `<span class="no">✘ ${e.message}</span>`;
+  } finally {
+    ebayPushInFlight--;
+  }
+}
+
+async function pushBoth(idx) {
+  const row = ebaySyncRows[idx];
+  const cell = document.getElementById('ebay-push-cell-' + idx);
+  cell.textContent = 'Pushing...';
+  ebayPushInFlight++;
+  try {
+    const r = await fetch('/api/ebay-sync/push-both', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({shopify_variant_id: row.shopify_variant_id}),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || 'Failed');
+    row.pushed = true;
+    row.pushedDirection = 'both';
     row.new_available_qty = data.new_available_qty;
     renderEbaySyncTable();
   } catch(e) {
