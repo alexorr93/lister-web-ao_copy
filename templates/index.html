@@ -1644,6 +1644,30 @@ function renderTiles() {
     tileHtmls.forEach((h, i) => {
       if (_tileHtmlCache[tileIds[i]] !== h) curTiles[i].outerHTML = h;
     });
+  } else if (curTiles.length) {
+    // KEYED PATCH (12/1): tiles added/removed/reordered (Grok edits, publishes,
+    // new scans) no longer wipe the whole grid with innerHTML -- that teardown
+    // briefly collapses the page and the browser clamps scroll toward the top.
+    // Reuse every existing tile element by id, only create/replace/remove what
+    // actually changed, and move nodes into order. The page never goes empty.
+    const byId = {};
+    curTiles.forEach(el => { if (el.id) byId[el.id] = el; });
+    const keep = new Set(tileIds);
+    const tmp = document.createElement('div');
+    let prev = null;
+    tileIds.forEach((id, i) => {
+      let el = byId[id];
+      if (!el || _tileHtmlCache[id] !== tileHtmls[i]) {
+        tmp.innerHTML = tileHtmls[i];
+        const fresh = tmp.firstElementChild;
+        if (el) el.replaceWith(fresh);
+        el = fresh;
+      }
+      const want = prev ? prev.nextElementSibling : grid.firstElementChild;
+      if (want !== el) grid.insertBefore(el, want);
+      prev = el;
+    });
+    curTiles.forEach(el => { if (!keep.has(el.id) && el.parentNode === grid) el.remove(); });
   } else {
     grid.innerHTML = tileHtmls.join('');
   }
@@ -1691,6 +1715,15 @@ function renderTiles() {
   }
   if (!anchored && scrollAnchors.length && window.scrollY !== prevScrollY) {
     window.scrollTo(0, prevScrollY);
+  }
+  // HARD SAFETY NET (12/1): a re-render must NEVER drop you back to the top.
+  // If you were scrolled down and the page is now at/near the top, put you
+  // back -- now, next frame, and once more after late layout (images/fonts).
+  if (prevScrollY > 300) {
+    const guard = () => { if (window.scrollY < 150) window.scrollTo(0, prevScrollY); };
+    guard();
+    requestAnimationFrame(guard);
+    setTimeout(guard, 250);
   }
 
   updateSubmitBtn();
