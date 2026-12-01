@@ -156,6 +156,8 @@ tr:last-child td { border-bottom: none; }
     </div>
       <span id="active-listings-synced" class="status-msg" style="margin:0;"></span>
     </div>
+    <!-- Hidden per user 11/30: CSV import + SKU backfill tools (code kept, UI hidden) -->
+    <div style="display:none;">
     <div style="margin-top:12px;display:flex;align-items:center;gap:10px;">
       <div>
         <div class="field-label">Import Spreadsheet (CSV)</div>
@@ -170,6 +172,7 @@ tr:last-child td { border-bottom: none; }
         <input type="file" id="sku-backfill-input" accept=".csv" style="font-size:12px;" onchange="uploadSkuBackfill()"/>
       </div>
       <span id="backfill-status" class="status-msg"></span>
+    </div>
     </div>
   </div>
 
@@ -701,8 +704,9 @@ function renderTable() {
     return b.date.localeCompare(a.date);
   });
   let html = `<table><thead><tr>
-    <th>SKU</th><th>Lots</th><th>Payment_Method</th><th>Date</th><th>Cost</th><th>Freight/Other</th><th>Cash</th>
-    <th>eBay</th><th>Shopify</th><th>Total_Payouts</th><th>Profit</th><th>ROI</th><th>Active Listings</th><th></th>
+    <th>SKU</th><th>Profit</th><th>Active Listings</th><th>Added Today</th>
+    <th>Lots</th><th>Payment_Method</th><th>Date</th><th>Cost</th><th>Freight/Other</th><th>Cash</th>
+    <th>eBay</th><th>Shopify</th><th>Total_Payouts</th><th>ROI</th><th></th>
   </tr></thead><tbody>`;
   for (const a of sorted) {
     const roiClass = a.roi_pct == null ? '' : (a.roi_pct >= 0 ? 'pos' : 'neg');
@@ -713,6 +717,9 @@ function renderTable() {
       : '';
     html += `<tr>
       <td class="sku"${editCls} ${ed('sku')}>${escapeHtml(a.sku)}</td>
+      <td class="${profitClass}">${fmtMoney(a.profit)}</td>
+      <td>${fmtMoney(a.active_listings_value)} <span class="muted">(${a.active_listings_count ?? 0})</span></td>
+      <td>${(a.added_today_count || 0) ? fmtMoney(a.added_today_value) + ' <span class="muted">(' + a.added_today_count + ')</span>' : '<span class="muted">—</span>'}</td>
       <td class="muted"${editCls} ${ed('name')}>${escapeHtml(a.name || '')}</td>
       <td class="muted"${editCls} ${ed('payment_method')}>${escapeHtml(a.payment_method || '')}</td>
       <td class="muted"${editCls} ${ed('date', 'date')}>${escapeHtml(a.date || '')}</td>
@@ -722,9 +729,7 @@ function renderTable() {
       <td>${fmtMoney(a.ebay)} <span class="muted">(${a.ebay_orders_count ?? 0})</span></td>
       <td>${fmtMoney(a.shopify_payouts)}</td>
       <td>${fmtMoney(a.total_payouts)}</td>
-      <td class="${profitClass}">${fmtMoney(a.profit)}</td>
       <td class="${roiClass}">${a.roi_pct == null ? '—' : a.roi_pct + '%'}</td>
-      <td>${fmtMoney(a.active_listings_value)} <span class="muted">(${a.active_listings_count ?? 0})</span></td>
       <td><button class="btn" style="background:#7a2020;color:#fff;font-size:11px;padding:3px 8px;" onclick="deleteAcquisitionRow('${a.id}', '${escapeHtml(a.sku)}')" title="Delete this row">🗑️</button></td>
     </tr>`;
   }
@@ -738,23 +743,30 @@ function renderTable() {
   const totalActiveListingsValue = sorted.reduce((n, a) => n + (a.active_listings_value || 0), 0);
   const totalActiveListingsCount = sorted.reduce((n, a) => n + (a.active_listings_count || 0), 0);
   const totalEbayOrders = sorted.reduce((n, a) => n + (a.ebay_orders_count || 0), 0);
+  const totalAddedTodayValue = sorted.reduce((n, a) => n + (a.added_today_value || 0), 0);
+  const totalAddedTodayCount = sorted.reduce((n, a) => n + (a.added_today_count || 0), 0);
   html += `<tr style="font-weight:800;border-top:2px solid var(--border);background:rgba(255,255,255,0.03);">
-    <td colspan="4">TOTAL (${sorted.length} lot${sorted.length===1?'':'s'})</td>
+    <td>TOTAL (${sorted.length} lot${sorted.length===1?'':'s'})</td>
+    <td class="${totalProfit >= 0 ? 'pos' : 'neg'}">${fmtMoney(totalProfit)}</td>
+    <td>${fmtMoney(totalActiveListingsValue)} <span class="muted">(${totalActiveListingsCount})</span></td>
+    <td>${totalAddedTodayCount ? fmtMoney(totalAddedTodayValue) + ' <span class="muted">(' + totalAddedTodayCount + ')</span>' : '<span class="muted">—</span>'}</td>
+    <td></td><td></td><td></td>
     <td>${fmtMoney(totalCost)}</td>
     <td>${fmtMoney(totalFreightOther)}</td>
     <td>${fmtMoney(totalCash)}</td>
     <td>${fmtMoney(totalEbay)} <span class="muted">(${totalEbayOrders})</span></td>
     <td>${fmtMoney(totalShopify)}</td>
     <td>${fmtMoney(totalPayouts)}</td>
-    <td class="${totalProfit >= 0 ? 'pos' : 'neg'}">${fmtMoney(totalProfit)}</td>
-    <td></td><td>${fmtMoney(totalActiveListingsValue)} <span class="muted">(${totalActiveListingsCount})</span></td><td></td>
+    <td></td><td></td>
   </tr>`;
   html += `<tr class="muted" style="border-top:1px solid var(--border);">
-    <td colspan="4">Uncategorized (SKUs not matching any lot)</td>
-    <td></td><td></td><td></td><td></td><td></td>
+    <td>Uncategorized (SKUs not matching any lot)</td>
+    <td></td>
+    <td>${fmtMoney(uncategorized.active_listings_value)} (${uncategorized.active_listings_count})</td>
+    <td></td>
+    <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
     <td>${fmtMoney(uncategorized.sales_total)}</td>
     <td></td><td></td>
-    <td>${fmtMoney(uncategorized.active_listings_value)} (${uncategorized.active_listings_count})</td>
   </tr>`;
   html += '</tbody></table>';
   document.getElementById('table-area').innerHTML = html;

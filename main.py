@@ -8398,7 +8398,7 @@ def _build_acquisitions_payload(business_id: str) -> dict:
     active_rows = []
     start = 0
     while True:
-        page = supabase.table("ebay_listing_status").select("item_id,sku,sku_override,title,price,quantity_available,updated_at")\
+        page = supabase.table("ebay_listing_status").select("item_id,sku,sku_override,title,price,quantity_available,updated_at,start_time")\
             .eq("business_id", business_id).eq("listing_status", "Active")\
             .range(start, start + 999).execute().data or []
         active_rows.extend(page)
@@ -8409,6 +8409,27 @@ def _build_acquisitions_payload(business_id: str) -> dict:
 
     value_by_prefix = {}
     count_by_prefix = {}
+    # "Added today" per lot: active listings whose eBay start_time falls on today's
+    # date in Mountain time (where this business runs).
+    added_today_value_by_prefix = {}
+    added_today_count_by_prefix = {}
+    try:
+        from zoneinfo import ZoneInfo as _ZI
+        _today_mt = datetime.now(_ZI("America/Denver")).date()
+    except Exception:
+        _ZI = None
+        _today_mt = datetime.utcnow().date()
+
+    def _started_today(ts):
+        if not ts:
+            return False
+        try:
+            dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if _ZI is not None and dt.tzinfo is not None:
+                dt = dt.astimezone(_ZI("America/Denver"))
+            return dt.date() == _today_mt
+        except Exception:
+            return False
     uncategorized_value, uncategorized_count = 0, 0
     uncategorized_items = []
 
@@ -8476,6 +8497,9 @@ def _build_acquisitions_payload(business_id: str) -> dict:
         if credit_lot:
             value_by_prefix[prefix] = value_by_prefix.get(prefix, 0) + value
             count_by_prefix[prefix] = count_by_prefix.get(prefix, 0) + 1
+            if _started_today(row.get("start_time")):
+                added_today_value_by_prefix[prefix] = added_today_value_by_prefix.get(prefix, 0) + value
+                added_today_count_by_prefix[prefix] = added_today_count_by_prefix.get(prefix, 0) + 1
         if needs_review or not credit_lot:
             if not credit_lot:
                 uncategorized_value += value
@@ -8525,6 +8549,8 @@ def _build_acquisitions_payload(business_id: str) -> dict:
     for a in acquisitions:
         a["active_listings_value"] = round(value_by_prefix.get(a.get("sku"), 0), 2)
         a["active_listings_count"] = count_by_prefix.get(a.get("sku"), 0)
+        a["added_today_value"] = round(added_today_value_by_prefix.get(a.get("sku"), 0), 2)
+        a["added_today_count"] = added_today_count_by_prefix.get(a.get("sku"), 0)
         a["ebay_orders_count"] = ebay_orders_by_prefix.get(a.get("sku"), 0)
         a["active_listings_synced_at"] = active_synced_at
 
