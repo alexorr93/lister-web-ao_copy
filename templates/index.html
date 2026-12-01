@@ -916,6 +916,7 @@ function toggleTodayFilter() {
 let selected      = new Set();
 let quantities    = {};
 let dirtyTitles   = {}; // id -> unsaved title text, so background refreshes don't clobber in-progress edits
+let _tileHtmlCache = {}; // tile element id -> HTML last rendered into it (lets polls patch only changed tiles)
 let tilePhotoIdx  = {}; // id -> which photo index the user last navigated to, so a re-render (tab switch, poll, any field save) doesn't silently snap back to photo 0
 let dirtyPrices   = {}; // id -> unsaved price text
 let dirtyCats     = {}; // id -> unsaved category text
@@ -1495,19 +1496,25 @@ function renderTiles() {
   // remember which tile currently sits at the top of the viewport and its
   // exact pixel offset, then re-align scroll to that same tile after the
   // rebuild regardless of how much height changed elsewhere.
-  let scrollAnchor = null;
+  // Keep several candidate anchors (not just one): if the top tile itself gets
+  // removed by this refresh, fall back to the next one still on screen, and if
+  // none survive, restore the raw scroll position -- never let the page fall
+  // back to the top.
+  let scrollAnchors = [];
+  const prevScrollY = window.scrollY;
   const existingTiles = grid.querySelectorAll('.tile');
   for (const t of existingTiles) {
     const rect = t.getBoundingClientRect();
-    if (rect.bottom > 0) {  // first tile still at least partly below the top of the viewport
-      scrollAnchor = { id: t.id, offsetFromViewportTop: rect.top };
-      break;
+    if (rect.bottom > 0) {  // tiles still at least partly below the top of the viewport
+      scrollAnchors.push({ id: t.id, offsetFromViewportTop: rect.top });
+      if (scrollAnchors.length >= 8) break;
     }
   }
 
   const visible = visibleListings();
   if (!visible.length) {
     grid.innerHTML = '';
+    _tileHtmlCache = {};
     empty.style.display = 'block';
     const title = empty.querySelector('.empty-title');
     const sub = empty.querySelector('.empty-sub');
@@ -1527,7 +1534,7 @@ function renderTiles() {
 
   updateStats();
 
-  grid.innerHTML = visible.map(l => {
+  const tileHtmls = visible.map(l => {
     const qty = quantities[l.id] ?? l.quantity;
     const isSel = selected.has(String(l.id));
     const cond = (l.condition || 'used').toString().toLowerCase().trim();
@@ -1621,7 +1628,27 @@ function renderTiles() {
         </div>
       </div>
     </div>`;
-  }).join('');
+  });
+
+  // GROK/POLL SCROLL FIX: background refreshes (30s poll picking up edits made
+  // by Grok or another tab) used to tear down and rebuild the ENTIRE grid via
+  // innerHTML even when one tile changed. Now, when the same tiles are on
+  // screen in the same order, only the tiles whose HTML actually changed are
+  // swapped in place -- everything else (including whatever you're looking
+  // at or typing in) is left untouched, so the page has nothing to jump on.
+  // Full rebuild only when tiles were added/removed/reordered.
+  const tileIds = visible.map(l => 'tile-' + l.id);
+  const curTiles = Array.from(grid.children);
+  const sameTiles = curTiles.length === tileIds.length && curTiles.every((el, i) => el.id === tileIds[i]);
+  if (sameTiles) {
+    tileHtmls.forEach((h, i) => {
+      if (_tileHtmlCache[tileIds[i]] !== h) curTiles[i].outerHTML = h;
+    });
+  } else {
+    grid.innerHTML = tileHtmls.join('');
+  }
+  _tileHtmlCache = {};
+  tileIds.forEach((id, i) => { _tileHtmlCache[id] = tileHtmls[i]; });
 
   // Restore focus/cursor into the input the user was actively typing in, if it still exists.
   // preventScroll:true so the browser's own "scroll focused element into view"
@@ -1652,13 +1679,18 @@ function renderTiles() {
   // thing allowed to move the page, ever, regardless of what else changed,
   // and it runs after ALL layout-affecting work above (including textarea
   // auto-resize) has already settled.
-  if (scrollAnchor) {
-    const el = document.getElementById(scrollAnchor.id);
-    if (el) {
-      const newRect = el.getBoundingClientRect();
-      const delta = newRect.top - scrollAnchor.offsetFromViewportTop;
-      if (delta !== 0) window.scrollBy(0, delta);
-    }
+  let anchored = false;
+  for (const a of scrollAnchors) {
+    const el = document.getElementById(a.id);
+    if (!el) continue;
+    const newRect = el.getBoundingClientRect();
+    const delta = newRect.top - a.offsetFromViewportTop;
+    if (delta !== 0) window.scrollBy(0, delta);
+    anchored = true;
+    break;
+  }
+  if (!anchored && scrollAnchors.length && window.scrollY !== prevScrollY) {
+    window.scrollTo(0, prevScrollY);
   }
 
   updateSubmitBtn();
