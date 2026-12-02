@@ -2644,8 +2644,14 @@ async function toggleLotStar(lotId) {
 function _catalogSearchUrl(catalogUrl, title) {
   try {
     const u = new URL(catalogUrl);
-    let term = String(title || '').split(',')[0].replace(/\s+/g, ' ').trim();
-    term = term.split(' ').slice(0, 6).join(' ');
+    // 12/1: the auctioneer rewrote every lot title on BidSpotter, so searching our
+    // captured title text finds nothing. Search the lot's Asset # (unique, still in
+    // BidSpotter's description), else its model number, else the old title words.
+    const t = String(title || '');
+    const asset = t.match(/asset\s*#\s*([A-Za-z0-9-]{4,})/i);
+    const model = t.match(/\b(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}\b/);
+    let term = asset ? asset[1] : (model ? model[0]
+      : t.split(',')[0].replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' '));
     if (!term) return catalogUrl;
     const path = u.pathname;
     return `${u.origin}${path}?searchTerm=${encodeURIComponent(term).replace(/%20/g, '+')}&whereToSearch=${encodeURIComponent(path)}`;
