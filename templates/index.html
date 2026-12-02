@@ -1640,10 +1640,17 @@ function renderTiles() {
   const tileIds = visible.map(l => 'tile-' + l.id);
   const curTiles = Array.from(grid.children);
   const sameTiles = curTiles.length === tileIds.length && curTiles.every((el, i) => el.id === tileIds[i]);
+  // Track exactly which tile ids got new DOM this render, so the textarea
+  // auto-resize below touches ONLY those (12/2 fix -- see autoResize note).
+  const touchedIds = [];
   if (sameTiles) {
     tileHtmls.forEach((h, i) => {
-      if (_tileHtmlCache[tileIds[i]] !== h) curTiles[i].outerHTML = h;
+      if (_tileHtmlCache[tileIds[i]] !== h) { curTiles[i].outerHTML = h; touchedIds.push(tileIds[i]); }
     });
+    // NOTHING CHANGED (the normal case on the 30s poll): do zero DOM/layout
+    // work and never touch scroll. Previously every poll still ran the full
+    // textarea resize + scroll correction on an unchanged page.
+    if (!touchedIds.length) { updateSubmitBtn(); return; }
   } else if (curTiles.length) {
     // KEYED PATCH (12/1): tiles added/removed/reordered (Grok edits, publishes,
     // new scans) no longer wipe the whole grid with innerHTML -- that teardown
@@ -1662,6 +1669,7 @@ function renderTiles() {
         const fresh = tmp.firstElementChild;
         if (el) el.replaceWith(fresh);
         el = fresh;
+        touchedIds.push(id);
       }
       const want = prev ? prev.nextElementSibling : grid.firstElementChild;
       if (want !== el) grid.insertBefore(el, want);
@@ -1670,6 +1678,7 @@ function renderTiles() {
     curTiles.forEach(el => { if (!keep.has(el.id) && el.parentNode === grid) el.remove(); });
   } else {
     grid.innerHTML = tileHtmls.join('');
+    touchedIds.push(...tileIds);
   }
   _tileHtmlCache = {};
   tileIds.forEach((id, i) => { _tileHtmlCache[id] = tileHtmls[i]; });
@@ -1696,7 +1705,14 @@ function renderTiles() {
   // still happening after the first fix. Must run BEFORE the measurement
   // below, not after -- all height-changing work has to be finished before
   // we measure the anchor tile's final position.
-  autoResizeCatFields();
+  // 12/2: resize ONLY textareas in tiles that were just (re)built. Resizing
+  // every textarea on the page (height:auto -> scrollHeight) collapsed each
+  // one for a forced layout; near the bottom of the page that shrank the
+  // document, the browser clamped scroll, and you got pulled up.
+  touchedIds.forEach(id => {
+    const t = document.getElementById(id);
+    if (t) autoResizeCatFields(t);
+  });
 
   // Re-align scroll to the same tile that was at the top before the rebuild
   // (see scrollAnchor comment above). Now unconditional -- this is the only
@@ -1719,18 +1735,15 @@ function renderTiles() {
   // HARD SAFETY NET (12/1): a re-render must NEVER drop you back to the top.
   // If you were scrolled down and the page is now at/near the top, put you
   // back -- now, next frame, and once more after late layout (images/fonts).
-  if (prevScrollY > 300) {
-    const guard = () => { if (window.scrollY < 150) window.scrollTo(0, prevScrollY); };
-    guard();
-    requestAnimationFrame(guard);
-    setTimeout(guard, 250);
-  }
+  // (12/2: immediate check only. The delayed rAF/250ms re-checks could yank
+  // you back down if you scrolled up yourself right after a refresh.)
+  if (prevScrollY > 300 && window.scrollY < 150) window.scrollTo(0, prevScrollY);
 
   updateSubmitBtn();
 }
 
-function autoResizeCatFields() {
-  document.querySelectorAll('.tile-cat-input, .tile-title-input').forEach(function(ta) {
+function autoResizeCatFields(root) {
+  (root || document).querySelectorAll('.tile-cat-input, .tile-title-input').forEach(function(ta) {
     ta.style.height = 'auto';
     ta.style.height = ta.scrollHeight + 'px';
   });
