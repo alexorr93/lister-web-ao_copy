@@ -2680,7 +2680,7 @@ function renderAuctionTable() {
   const searchQueryFor = lot => (lot.items && lot.items.length && lot.items[0].item_name) ? lot.items[0].item_name : (lot.title || '');
   const _sessInfo = (auctionSessions || []).find(x => x.id === activeSession) || {};
   const _sessCatalogUrl = _sessInfo.source_url || _sessInfo.source_catalog_url || '';
-  const rows = lots.map(lot => {
+  const rowList = lots.map(lot => {
     const photos = lot.photo_urls || [];
     const imgHtml = photos.length
       ? `<img src="${photos[0]}" loading="lazy" decoding="async" style="width:220px;height:220px;border-radius:10px;object-fit:cover;cursor:zoom-in;" onerror="this.style.display='none'" onclick="window.open('${photos[0]}','_blank')"/>`
@@ -2734,7 +2734,8 @@ function renderAuctionTable() {
         </div>
       </td>
     </tr>`;
-  }).join('');
+  });
+  const rows = rowList.join('');
   const selectToolbar = lotSelectMode
     ? `<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
         <span style="font-size:11px;color:var(--muted);">${selectedLotIds.size} selected · shift-click to select a range</span>
@@ -2750,9 +2751,51 @@ function renderAuctionTable() {
   const _sv = _loadView();
   const _keepY = (_prevBox && _prevBox.dataset.session === activeSession) ? window.scrollY
     : (_sv.session === activeSession ? (_sv.scroll || 0) : null);
+  // 12/1: background refreshes (e.g. Grok saving values) used to rebuild the whole
+  // table -- every row and photo torn down and re-laid-out -- which made the page
+  // jump up and down. When the table frame is unchanged, patch only the rows whose
+  // HTML changed and leave every other row (and its loaded photo) untouched.
+  const _frame = [activeSession, lotSelectMode, selectedLotIds.size, lotSortDir, IS_EDITOR, selectToolbar.length].join('|');
+  const _tbody = _prevBox && _prevBox.dataset.frame === _frame && _prevBox.dataset.session === activeSession
+    ? _prevBox.querySelector('tbody') : null;
+  if (_tbody) {
+    const ids = lots.map(l => 'lot-row-' + l.id);
+    const byId = {};
+    Array.from(_tbody.children).forEach(tr => { if (tr.id) byId[tr.id] = tr; });
+    const keep = new Set(ids);
+    const tmp = document.createElement('tbody');
+    const y0 = window.scrollY;
+    let prev = null;
+    ids.forEach((id, i) => {
+      let tr = byId[id];
+      if (!tr || tr.dataset.h !== String(_hashStr(rowList[i]))) {
+        // never replace a row someone is typing in
+        if (tr && tr.contains(document.activeElement) && /TEXTAREA|INPUT/.test(document.activeElement.tagName)) {
+          // leave as-is
+        } else {
+          tmp.innerHTML = rowList[i];
+          const fresh = tmp.firstElementChild;
+          fresh.dataset.h = String(_hashStr(rowList[i]));
+          if (tr) {
+            // keep the already-loaded photo element so it doesn't reload/flicker
+            const oldImg = tr.querySelector('td img'), newImg = fresh.querySelector('td img');
+            if (oldImg && newImg && oldImg.getAttribute('src') === newImg.getAttribute('src')) newImg.replaceWith(oldImg);
+            tr.replaceWith(fresh);
+          }
+          tr = fresh;
+        }
+      }
+      const want = prev ? prev.nextElementSibling : _tbody.firstElementChild;
+      if (want !== tr) _tbody.insertBefore(tr, want);
+      prev = tr;
+    });
+    Array.from(_tbody.children).forEach(tr => { if (!keep.has(tr.id)) tr.remove(); });
+    if (Math.abs(window.scrollY - y0) > 2) window.scrollTo(0, y0);
+    return;
+  }
   document.getElementById('auction-list').innerHTML = `
     ${selectToolbar}
-    <div id="auction-scroll" data-session="${activeSession}">
+    <div id="auction-scroll" data-session="${activeSession}" data-frame="${_frame}">
       <table class="pdf-result-table" style="width:100%;">
         <thead><tr>
           ${lotSelectMode ? `<th><input type="checkbox" onclick="toggleSelectAllLots(this)"></th>` : ''}
@@ -2769,12 +2812,14 @@ function renderAuctionTable() {
       </table>
     </div>`;
   const _box = document.getElementById('auction-scroll');
+  _box.querySelectorAll('tbody > tr').forEach((tr, i) => { tr.dataset.h = String(_hashStr(rowList[i])); });
   if (_keepY !== null) window.scrollTo(0, _keepY);
   if (_focusId) {
     const t = document.getElementById(_focusId);
     if (t) { t.focus({preventScroll: true}); try { t.setSelectionRange(_sel[0], _sel[1]); } catch (e) {} }
   }
 }
+function _hashStr(str) { let h = 0; for (let i = 0; i < str.length; i++) { h = ((h << 5) - h + str.charCodeAt(i)) | 0; } return h; }
 let _scrollSaveT;
 window.addEventListener('scroll', () => {
   if (activeTab !== 'auction' || !activeSession) return;
