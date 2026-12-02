@@ -227,6 +227,7 @@ async def start_background_jobs():
     # order/Shopify/auto-fill workers are stale copies of production's that
     # must not run alongside it. Set ENABLE_BACKGROUND_WORKERS=1 to turn on.
     import asyncio, os
+    asyncio.create_task(_auction_cache_warm_worker())  # DB read only, no paid APIs
     if os.environ.get("ENABLE_BACKGROUND_WORKERS") != "1":
         print("[startup] background workers disabled (ENABLE_BACKGROUND_WORKERS != 1)")
         return
@@ -1116,7 +1117,7 @@ async def dashboard(request: Request):
         # an empty page that fills in after two API round trips.
         def _boot():
             business_id = require_auth(request)
-            data = _fetch_all_auction_data(business_id)
+            data = _fetch_all_auction_data(business_id, fresh=False)
             want = request.query_params.get("session") or request.cookies.get("input_auction_session") or ""
             ids = [x["id"] for x in data["sessions"]]
             data["session_id"] = want if want in ids else (ids[0] if ids else None)
@@ -7508,10 +7509,21 @@ def _fetch_session_lots(session_id: str, is_editor: bool) -> list:
         lot["items"] = items_by_lot.get(lot["id"], [])
     return lots
 
-def _fetch_all_auction_data(business_id) -> dict:
-    """Every session + every lot (with items) for this business, grouped by session."""
+_AUCTION_ALL_CACHE = {}  # business_id -> (epoch, data)
+
+def _fetch_all_auction_data(business_id, fresh: bool = True) -> dict:
+    """Every session + every lot (with items) for this business, grouped by session.
+    12/1: items come embedded in the lots query (FK join) -- the old per-150-lot
+    item reads were ~30 sequential round trips and made every page open take ~10s.
+    Result is cached in memory and kept warm in the background, so opening the
+    Auctions tab serves instantly from the cache (fresh=False)."""
+    import time as _t, copy as _copy
+    bid = str(business_id)
+    hit = _AUCTION_ALL_CACHE.get(bid)
+    if not fresh and hit:
+        return _copy.deepcopy(hit[1])
     sessions = (supabase.table("auction_capture_sessions").select("*")
-                .eq("business_id", str(business_id))
+                .eq("business_id", bid)
                 .order("created_at", desc=True).limit(100).execute().data or [])
     by_session = {x["id"]: [] for x in sessions}
     sids = list(by_session)
@@ -7519,22 +7531,30 @@ def _fetch_all_auction_data(business_id) -> dict:
     for i in range(0, len(sids), 20):
         chunk, start = sids[i:i + 20], 0
         while True:
-            page = (supabase.table("auction_lots").select("*").in_("session_id", chunk)
+            page = (supabase.table("auction_lots").select("*, auction_lot_items(*)").in_("session_id", chunk)
                     .order("created_at").order("id").range(start, start + 999).execute().data or [])
             lots.extend(page)
             if len(page) < 1000:
                 break
             start += 1000
-    items_by_lot = {}
-    ids = [l["id"] for l in lots]
-    for i in range(0, len(ids), 150):
-        for it in (supabase.table("auction_lot_items").select("*")
-                   .in_("lot_id", ids[i:i + 150]).execute().data or []):
-            items_by_lot.setdefault(it["lot_id"], []).append(it)
     for l in lots:
-        l["items"] = items_by_lot.get(l["id"], [])
+        l["items"] = l.pop("auction_lot_items", None) or []
         by_session.setdefault(l["session_id"], []).append(l)
-    return {"sessions": sessions, "lots_by_session": by_session}
+    data = {"sessions": sessions, "lots_by_session": by_session}
+    _AUCTION_ALL_CACHE[bid] = (_t.time(), data)
+    return _copy.deepcopy(data)
+
+async def _auction_cache_warm_worker():
+    """Keeps every business that has opened Auctions warm (refresh every 60s)."""
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+    while True:
+        await asyncio.sleep(60)
+        for bid in list(_AUCTION_ALL_CACHE):
+            try:
+                await run_in_threadpool(_fetch_all_auction_data, bid, True)
+            except Exception as e:
+                print(f"auction cache warm failed for {bid}: {e}")
 
 @app.get("/api/auction/capture/all")
 def list_all_capture_data(request: Request):
