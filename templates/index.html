@@ -2893,9 +2893,21 @@ window.addEventListener('scroll', () => {
     setTimeout(() => { if (list) list.style.minHeight = ''; }, 1500);
     return;
   }
-  if (userDriven && d > 1500 && window.scrollY < 200) _scrollLog('allowed-to-top', _guardY, window.scrollY);
+  if (userDriven && d > 600) _scrollLog('allowed-big-move', _guardY, window.scrollY);
   _guardY = window.scrollY;
 }, {passive: true});
+// 12/3 diagnostics: catch moves the window guard can't see -- inner-element scrolls,
+// tab switches, page unloads, JS errors -- so the next jump names its own cause.
+document.addEventListener('scroll', e => {
+  const t = e.target;
+  if (t === document || !t || !t.closest || !t.closest('#tab-auction')) return;
+  if (t.scrollTop === 0 && (t._lastTop || 0) > 200) _scrollLog('element-to-top:' + (t.id || t.tagName), t._lastTop, 0);
+  t._lastTop = t.scrollTop;
+}, {capture: true, passive: true});
+window.addEventListener('error', e => { if (activeTab === 'auction') _scrollLog('js-error:' + (e.message || ''), window.scrollY, window.scrollY); });
+window.addEventListener('pagehide', () => { if (activeTab === 'auction') _scrollLog('pagehide', window.scrollY, window.scrollY); });
+document.addEventListener('visibilitychange', () => { if (activeTab === 'auction') _scrollLog('visibility:' + document.visibilityState, window.scrollY, window.scrollY); });
+setInterval(() => { if (activeTab === 'auction' && document.visibilityState === 'visible') _scrollLog('heartbeat', _guardY, window.scrollY); }, 60000);
 let _scrollSaveT;
 window.addEventListener('scroll', () => {
   if (IS_EDITOR || activeTab !== 'auction' || !activeSession) return;
