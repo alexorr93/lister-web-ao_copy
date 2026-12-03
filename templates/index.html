@@ -2817,6 +2817,8 @@ function renderAuctionTable() {
     </div>`;
   const _box = document.getElementById('auction-scroll');
   _box.querySelectorAll('tbody > tr').forEach((tr, i) => { tr.dataset.h = String(_hashStr(rowList[i])); });
+  // opening the page / switching days is an intended move (restore saved spot) -- let it through the guard
+  if (!(_prevBox && _prevBox.dataset.session === activeSession)) _userScrollAt = Date.now();
   window.scrollTo(0, _keepY !== null ? _keepY : 0);
   requestAnimationFrame(() => { _list.style.minHeight = ''; if (Math.abs(window.scrollY - (_keepY !== null ? _keepY : 0)) > 2) window.scrollTo(0, _keepY !== null ? _keepY : 0); });
   if (_focusId) {
@@ -2825,6 +2827,26 @@ function renderAuctionTable() {
   }
 }
 function _hashStr(str) { let h = 0; for (let i = 0; i < str.length; i++) { h = ((h << 5) - h + str.charCodeAt(i)) | 0; } return h; }
+// 12/3 scroll guard: on the Auctions tab, the page only ever moves when YOU scroll.
+// Any jump that isn't preceded by your own wheel/touch/key/scrollbar input (a
+// re-render, a refresh, the page briefly getting shorter) is undone instantly.
+var _userScrollAt = 0, _guardY = 0;
+['wheel', 'touchmove', 'keydown', 'pointerdown', 'mousedown'].forEach(ev =>
+  window.addEventListener(ev, () => { _userScrollAt = Date.now(); }, {passive: true, capture: true}));
+window.addEventListener('scroll', () => {
+  if (activeTab !== 'auction') { _guardY = window.scrollY; return; }
+  const userDriven = Date.now() - _userScrollAt < 1200;
+  if (!userDriven && Math.abs(window.scrollY - _guardY) > 150) {
+    console.warn('[scroll guard] undid jump', _guardY, '->', window.scrollY, new Error().stack);
+    const y = _guardY;
+    const list = document.getElementById('auction-list');
+    if (list && document.documentElement.scrollHeight < y + window.innerHeight) list.style.minHeight = (y + window.innerHeight) + 'px';
+    window.scrollTo(0, y);
+    setTimeout(() => { if (list) list.style.minHeight = ''; }, 1500);
+    return;
+  }
+  _guardY = window.scrollY;
+}, {passive: true});
 let _scrollSaveT;
 window.addEventListener('scroll', () => {
   if (activeTab !== 'auction' || !activeSession) return;
