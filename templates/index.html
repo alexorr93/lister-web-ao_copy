@@ -2793,7 +2793,11 @@ function renderAuctionTable() {
     if (Math.abs(window.scrollY - y0) > 2) window.scrollTo(0, y0);
     return;
   }
-  document.getElementById('auction-list').innerHTML = `
+  // 12/3: hold the page's current height while the table is swapped out, so the
+  // browser never clamps the scroll position to the top mid-rebuild.
+  const _list = document.getElementById('auction-list');
+  _list.style.minHeight = _list.offsetHeight + 'px';
+  _list.innerHTML = `
     ${selectToolbar}
     <div id="auction-scroll" data-session="${activeSession}" data-frame="${_frame}">
       <table class="pdf-result-table" style="width:100%;">
@@ -2813,7 +2817,8 @@ function renderAuctionTable() {
     </div>`;
   const _box = document.getElementById('auction-scroll');
   _box.querySelectorAll('tbody > tr').forEach((tr, i) => { tr.dataset.h = String(_hashStr(rowList[i])); });
-  if (_keepY !== null) window.scrollTo(0, _keepY);
+  window.scrollTo(0, _keepY !== null ? _keepY : 0);
+  requestAnimationFrame(() => { _list.style.minHeight = ''; if (Math.abs(window.scrollY - (_keepY !== null ? _keepY : 0)) > 2) window.scrollTo(0, _keepY !== null ? _keepY : 0); });
   if (_focusId) {
     const t = document.getElementById(_focusId);
     if (t) { t.focus({preventScroll: true}); try { t.setSelectionRange(_sel[0], _sel[1]); } catch (e) {} }
