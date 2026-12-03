@@ -69,6 +69,23 @@ _EDITOR_ALLOW = [(m, _ed_re.compile(rx)) for m, rx in [
 ]]
 
 @app.middleware("http")
+async def _auction_write_tracker(request, call_next):
+    """Any write to Auctions marks that business's cache stale and refreshes it in
+    the background right after, so the next open/poll never shows pre-edit data."""
+    response = await call_next(request)
+    try:
+        if request.method.upper() not in ("GET", "HEAD") and request.url.path.startswith("/api/auction/") and response.status_code < 400:
+            bid = require_auth(request)
+            if bid:
+                import time as _t, asyncio
+                from starlette.concurrency import run_in_threadpool
+                _AUCTION_DIRTY[str(bid)] = _t.time()
+                asyncio.get_event_loop().create_task(run_in_threadpool(_fetch_all_auction_data, str(bid), True))
+    except Exception as e:
+        print(f"auction write tracker: {e}")
+    return response
+
+@app.middleware("http")
 async def _editor_role_guard(request, call_next):
     if request.cookies.get("session_id") and get_session_role(request) == "editor":
         path, method = request.url.path, request.method.upper()
@@ -6373,6 +6390,36 @@ async def last_catalog_added(request: Request):
     last_at = res.data[0]["first_seen_at"] if res.data else None
     return {"last_added_at": last_at}
 
+_FLAGS_RPC_CACHE = {}  # (business_id, keywords tuple) -> (epoch, zip_rows, kw_rows)
+
+def _flags_rpc_compute(business_id, kw_list):
+    import time
+    def _retry(fn):
+        for attempt in range(3):
+            try:
+                return fn()
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(2 * (attempt + 1))
+    zip_rows = _retry(lambda: supabase.rpc("get_catalog_zips", {"p_business_id": business_id}).execute().data or [])
+    kw_rows = _retry(lambda: supabase.rpc("get_catalog_keyword_counts", {"p_business_id": business_id, "p_keywords": kw_list}).execute().data or [])
+    _FLAGS_RPC_CACHE[(str(business_id), tuple(kw_list))] = (time.time(), zip_rows, kw_rows)
+    return zip_rows, kw_rows
+
+def _flags_rpc_get(business_id, kw_list):
+    """Serves the slow zip/keyword-count RPCs (1.5s + 2.6s, up to ~20s with retries)
+    from memory; the warm worker recomputes them every 60s in the background."""
+    hit = _FLAGS_RPC_CACHE.get((str(business_id), tuple(kw_list)))
+    if hit:
+        return hit[1], hit[2]
+    return _flags_rpc_compute(business_id, kw_list)
+
+def _flags_rpc_warm(business_id):
+    kw = supabase.table("flag_keywords").select("keyword,layer").eq("business_id", business_id).execute().data or []
+    kw_list = [r["keyword"] for r in kw if r["layer"] == 1] + [r["keyword"] for r in kw if r["layer"] == 2]
+    _flags_rpc_compute(business_id, kw_list)
+
 @app.get("/api/flags/data")
 async def flags_data(request: Request, keywords: str = ""):
     """Backs the Flags tab. Three independent flags per catalog:
@@ -6420,32 +6467,10 @@ async def flags_data(request: Request, keywords: str = ""):
                 break
             start += 1000
 
-        step = "get_catalog_zips RPC"
-        # Retries a few times with backoff -- this table is shared with a
-        # separate app that runs periodic heavy background writes against
-        # it, so a transient read timeout here is expected contention, not
-        # a real failure. A few seconds' wait is normal; genuinely down is not.
-        zip_rows = None
-        for attempt in range(3):
-            try:
-                zip_rows = supabase.rpc("get_catalog_zips", {"p_business_id": business_id}).execute().data or []
-                break
-            except Exception:
-                if attempt == 2:
-                    raise
-                time.sleep(2 * (attempt + 1))
+        step = "zip/keyword RPCs (cached)"
+        from starlette.concurrency import run_in_threadpool
+        zip_rows, kw_rows = await run_in_threadpool(_flags_rpc_get, business_id, kw_list)
         zip_by_catalog = {r["catalog_url"]: r["zip_code"] for r in zip_rows if r.get("zip_code")}
-
-        step = "get_catalog_keyword_counts RPC"
-        kw_rows = None
-        for attempt in range(3):
-            try:
-                kw_rows = supabase.rpc("get_catalog_keyword_counts", {"p_business_id": business_id, "p_keywords": kw_list}).execute().data or []
-                break
-            except Exception:
-                if attempt == 2:
-                    raise
-                time.sleep(2 * (attempt + 1))
         kw_by_catalog = {r["catalog_url"]: (r.get("keyword_counts") or {}) for r in kw_rows}
 
         step = "centroid loading"
@@ -7510,6 +7535,7 @@ def _fetch_session_lots(session_id: str, is_editor: bool) -> list:
     return lots
 
 _AUCTION_ALL_CACHE = {}  # business_id -> (epoch, data)
+_AUCTION_DIRTY = {}      # business_id -> epoch of last write through this app
 
 def _fetch_all_auction_data(business_id, fresh: bool = True) -> dict:
     """Every session + every lot (with items) for this business, grouped by session.
@@ -7520,8 +7546,9 @@ def _fetch_all_auction_data(business_id, fresh: bool = True) -> dict:
     import time as _t, copy as _copy
     bid = str(business_id)
     hit = _AUCTION_ALL_CACHE.get(bid)
-    if not fresh and hit:
+    if not fresh and hit and _AUCTION_DIRTY.get(bid, 0) <= hit[0]:
         return _copy.deepcopy(hit[1])
+    started = _t.time()
     sessions = (supabase.table("auction_capture_sessions").select("*")
                 .eq("business_id", bid)
                 .order("created_at", desc=True).limit(100).execute().data or [])
@@ -7541,20 +7568,38 @@ def _fetch_all_auction_data(business_id, fresh: bool = True) -> dict:
         l["items"] = l.pop("auction_lot_items", None) or []
         by_session.setdefault(l["session_id"], []).append(l)
     data = {"sessions": sessions, "lots_by_session": by_session}
-    _AUCTION_ALL_CACHE[bid] = (_t.time(), data)
+    _AUCTION_ALL_CACHE[bid] = (started, data)
     return _copy.deepcopy(data)
 
 async def _auction_cache_warm_worker():
-    """Keeps every business that has opened Auctions warm (refresh every 60s)."""
+    """12/3: primes Auctions + Flags caches at startup (no cold first open after a
+    deploy), then refreshes them every 60s in the background. Opening either page
+    only ever reads these caches -- it never recomputes from the raw tables."""
     import asyncio
     from starlette.concurrency import run_in_threadpool
+    first = True
     while True:
-        await asyncio.sleep(60)
-        for bid in list(_AUCTION_ALL_CACHE):
+        if not first:
+            await asyncio.sleep(60)
+        bids = set(_AUCTION_ALL_CACHE)
+        if first:
+            try:
+                rows = await run_in_threadpool(lambda: supabase.table("auction_capture_sessions").select("business_id").limit(1000).execute().data or [])
+                bids |= {str(r["business_id"]) for r in rows if r.get("business_id")}
+            except Exception as e:
+                print(f"auction cache prime: business list failed: {e}")
+        for bid in bids:
             try:
                 await run_in_threadpool(_fetch_all_auction_data, bid, True)
             except Exception as e:
                 print(f"auction cache warm failed for {bid}: {e}")
+        fbids = {k[0] for k in _FLAGS_RPC_CACHE} | (bids if first else set())
+        for bid in fbids:
+            try:
+                await run_in_threadpool(_flags_rpc_warm, bid)
+            except Exception as e:
+                print(f"flags cache warm failed for {bid}: {e}")
+        first = False
 
 @app.get("/api/auction/capture/all")
 def list_all_capture_data(request: Request):
@@ -7562,7 +7607,7 @@ def list_all_capture_data(request: Request):
     business_id = require_auth(request)
     if not business_id or get_session_role(request) == "editor":
         raise HTTPException(401, "Unauthorized")
-    return _fetch_all_auction_data(business_id)
+    return _fetch_all_auction_data(business_id, fresh=False)
 
 @app.get("/api/auction/capture/sessions/{session_id}/lots")
 def list_capture_lots(session_id: str, request: Request):

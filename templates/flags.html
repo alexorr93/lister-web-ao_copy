@@ -129,11 +129,39 @@ let keywordOn = {};
 let layer1List = [];
 let layer2List = [];
 
+// 12/3: last result is kept in this browser and drawn instantly on open -- the
+// page never shows "Loading…" or an empty table; the network fetch only
+// re-draws if something actually changed.
+const _FLAGS_KEY = 'input_flags_cache_v1';
+let _flagsSig = null;
+function _applyFlags(r) {
+  rows = r.catalogs || [];
+  keywords = r.keywords || [];
+  layer1List = r.layer1_keywords || [];
+  layer2List = r.layer2_keywords || [];
+  keywords.forEach(k => { if (!(k in keywordOn)) keywordOn[k] = true; });
+  populateFilterDropdowns();
+  const flaggedCount = rows.filter(isFlagged).length;
+  document.getElementById('status').textContent = `${rows.length} auctions — ${flaggedCount} flagged (within ${r.radius_miles}mi of ${r.origin_zip}, multi-day, or keyword match)`;
+  renderTable();
+}
+function bootFlagsFromCache() {
+  try {
+    const raw = localStorage.getItem(_FLAGS_KEY);
+    if (raw) { _flagsSig = raw; _applyFlags(JSON.parse(raw)); }
+  } catch (e) { console.warn('flags cache boot failed', e); }
+}
 async function loadFlags() {
   const statusEl = document.getElementById('status');
-  statusEl.textContent = 'Loading…';
+  if (!_flagsSig) statusEl.textContent = 'Loading…';
   try {
     const r = await api('GET', '/api/flags/data');
+    const sig = JSON.stringify(r);
+    if (sig === _flagsSig) return;
+    _flagsSig = sig;
+    try { localStorage.setItem(_FLAGS_KEY, sig); } catch (e) {}
+    _applyFlags(r);
+    return;
     rows = r.catalogs || [];
     keywords = r.keywords || [];
     layer1List = r.layer1_keywords || [];
@@ -543,6 +571,8 @@ async function loadLastCatalogAdded() {
 loadLastCatalogAdded();
 setInterval(loadLastCatalogAdded, 5 * 60 * 1000); // cheap query, refreshing every 5 min is effectively free
 
+bootFlagsFromCache();
+if (_flagsSig) highlightFromUrlParam();
 loadFlags().then(highlightFromUrlParam);
 
 // Auto-refresh the table every 5 min so newly added catalogs show up without a
