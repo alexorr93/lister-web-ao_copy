@@ -1148,6 +1148,11 @@ async def dashboard(request: Request):
             want = request.query_params.get("session") or request.cookies.get("input_auction_session") or ""
             ids = [x["id"] for x in data["sessions"]]
             data["session_id"] = want if want in ids else (ids[0] if ids else None)
+            # 12/3: inline ONLY the day you're on (~1MB instead of ~5.5MB for all 5 days)
+            # so the page arrives and paints immediately; the other days are pulled into
+            # memory by one background call right after the table is on screen.
+            sid = data["session_id"]
+            data["lots_by_session"] = {sid: data["lots_by_session"].get(sid, [])} if sid else {}
             return data
         try:
             from starlette.concurrency import run_in_threadpool

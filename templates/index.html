@@ -2485,6 +2485,8 @@ let _prefetchStarted = false;
 function prefetchAllSessionLots() {
   if (_prefetchStarted || Object.keys(auctionLotsBySession).length >= (auctionSessions || []).length) return;
   _prefetchStarted = true;
+  // 12/3: owner page -- every other day comes in with ONE background call right after first paint
+  if (!IS_EDITOR) { setTimeout(refreshAllAuctionData, 50); return; }
   (async () => {
     for (const s of (auctionSessions || [])) {
       if (auctionLotsBySession[s.id]) continue;
@@ -2686,7 +2688,7 @@ function renderAuctionTable() {
   const rowList = lots.map(lot => {
     const photos = lot.photo_urls || [];
     const imgHtml = photos.length
-      ? `<img src="${photos[0]}" decoding="async" style="width:220px;height:220px;border-radius:10px;object-fit:cover;cursor:zoom-in;" onerror="this.style.display='none'" onclick="window.open('${photos[0]}','_blank')"/>`
+      ? `<img src="${photos[0]}" loading="lazy" decoding="async" width="220" height="220" style="width:220px;height:220px;border-radius:10px;object-fit:cover;cursor:zoom-in;" onerror="this.style.display='none'" onclick="window.open('${photos[0]}','_blank')"/>`
       : `<div class="auction-img" style="width:220px;height:220px;font-size:3rem;">🔨</div>`;
     const itemsHtml = lot.items && lot.items.length
       ? lot.items.map(it => `<div><b>${it.item_name || 'Unknown item'}</b>${it.quantity ? ' × ' + it.quantity : ''}</div>`).join('')
