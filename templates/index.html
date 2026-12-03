@@ -2871,6 +2871,7 @@ window.addEventListener('touchmove', () => _markUser('touch'), {passive: true, c
 window.addEventListener('keydown', e => {
   const t = e.target, typing = t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
   if (!typing && ['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key)) _markUser('key:' + e.key);
+  if (((e.ctrlKey || e.metaKey) && /^[fg]$/i.test(e.key)) || e.key === 'F3') _markUser('find');
 }, {capture: true});
 window.addEventListener('pointerdown', e => {
   if (e.clientX >= document.documentElement.clientWidth) { _sbDrag = true; _markUser('scrollbar'); }
@@ -2881,7 +2882,8 @@ function _scrollLog(kind, from, to) {
 }
 window.addEventListener('scroll', () => {
   if (activeTab !== 'auction') { _guardY = window.scrollY; return; }
-  const userDriven = _sbDrag || Date.now() - _userScrollAt < 800;
+  // Ctrl+F / find bar: the browser's find box has focus (page doesn't) -- always allow
+  const userDriven = _sbDrag || !document.hasFocus() || Date.now() - _userScrollAt < 800;
   const d = Math.abs(window.scrollY - _guardY);
   if (!userDriven && d > 40) {
     console.warn('[scroll guard] undid jump', _guardY, '->', window.scrollY);
