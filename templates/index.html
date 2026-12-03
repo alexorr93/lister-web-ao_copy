@@ -2869,6 +2869,20 @@ var _userScrollAt = 0, _guardY = 0, _sbDrag = false, _lastInput = '';
 // longer open a window for the page to move -- that window is how jumps slipped through.
 function _markUser(kind) { _userScrollAt = Date.now(); _lastInput = kind; }
 window.addEventListener('wheel', () => _markUser('wheel'), {passive: true, capture: true});
+// 12/3: speed cap on the Auctions tab. Logs showed single wheel ticks moving the page
+// 1,000-5,000px (free-spinning wheel), flinging it tens of thousands of px up. Any one
+// wheel event is now capped at ~1.5 screens; text boxes keep their own scrolling.
+window.addEventListener('wheel', e => {
+  if (activeTab !== 'auction' || e.ctrlKey) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('textarea, select')) return;
+  const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * window.innerHeight : e.deltaY;
+  const cap = Math.round(window.innerHeight * 1.5);
+  if (Math.abs(px) > cap) {
+    e.preventDefault();
+    window.scrollBy(0, Math.sign(px) * cap);
+  }
+}, {passive: false, capture: true});
 window.addEventListener('touchmove', () => _markUser('touch'), {passive: true, capture: true});
 window.addEventListener('keydown', e => {
   const t = e.target, typing = t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
