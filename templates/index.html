@@ -2842,7 +2842,7 @@ function renderAuctionTable() {
   const _box = document.getElementById('auction-scroll');
   _box.querySelectorAll('tbody > tr').forEach((tr, i) => { tr.dataset.h = String(_hashStr(rowList[i])); });
   // opening the page / switching days is an intended move (restore saved spot) -- let it through the guard
-  if (_isInitialRestore) _userScrollAt = Date.now();
+  if (_isInitialRestore) _markUser('restore');
   if (_keepY !== null) {
     window.scrollTo(0, _keepY);
     requestAnimationFrame(() => { _list.style.minHeight = ''; if (Math.abs(window.scrollY - _keepY) > 2) window.scrollTo(0, _keepY); });
@@ -2860,14 +2860,32 @@ function _hashStr(str) { let h = 0; for (let i = 0; i < str.length; i++) { h = (
 // 12/3 scroll guard: on the Auctions tab, the page only ever moves when YOU scroll.
 // Any jump that isn't preceded by your own wheel/touch/key/scrollbar input (a
 // re-render, a refresh, the page briefly getting shorter) is undone instantly.
-var _userScrollAt = 0, _guardY = 0;
-['wheel', 'touchmove', 'keydown', 'pointerdown', 'mousedown'].forEach(ev =>
-  window.addEventListener(ev, () => { _userScrollAt = Date.now(); }, {passive: true, capture: true}));
+try { history.scrollRestoration = 'manual'; } catch (e) {}
+var _userScrollAt = 0, _guardY = 0, _sbDrag = false, _lastInput = '';
+// 12/3 v2: ONLY real scroll input counts as "you scrolled": mouse wheel, touch drag,
+// scroll keys (outside text boxes) and dragging the scrollbar itself. Plain clicks no
+// longer open a window for the page to move -- that window is how jumps slipped through.
+function _markUser(kind) { _userScrollAt = Date.now(); _lastInput = kind; }
+window.addEventListener('wheel', () => _markUser('wheel'), {passive: true, capture: true});
+window.addEventListener('touchmove', () => _markUser('touch'), {passive: true, capture: true});
+window.addEventListener('keydown', e => {
+  const t = e.target, typing = t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
+  if (!typing && ['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key)) _markUser('key:' + e.key);
+}, {capture: true});
+window.addEventListener('pointerdown', e => {
+  if (e.clientX >= document.documentElement.clientWidth) { _sbDrag = true; _markUser('scrollbar'); }
+}, {capture: true});
+window.addEventListener('pointerup', () => { _sbDrag = false; }, {capture: true});
+function _scrollLog(kind, from, to) {
+  try { navigator.sendBeacon('/api/client-scroll-log', new Blob([JSON.stringify({kind, from, to, input: _lastInput, ago: Date.now() - _userScrollAt, editor: IS_EDITOR, stack: (new Error().stack || '').slice(0, 1500)})], {type: 'application/json'})); } catch (e) {}
+}
 window.addEventListener('scroll', () => {
   if (activeTab !== 'auction') { _guardY = window.scrollY; return; }
-  const userDriven = Date.now() - _userScrollAt < 1200;
-  if (!userDriven && Math.abs(window.scrollY - _guardY) > 150) {
-    console.warn('[scroll guard] undid jump', _guardY, '->', window.scrollY, new Error().stack);
+  const userDriven = _sbDrag || Date.now() - _userScrollAt < 800;
+  const d = Math.abs(window.scrollY - _guardY);
+  if (!userDriven && d > 40) {
+    console.warn('[scroll guard] undid jump', _guardY, '->', window.scrollY);
+    _scrollLog('reverted', _guardY, window.scrollY);
     const y = _guardY;
     const list = document.getElementById('auction-list');
     if (list && document.documentElement.scrollHeight < y + window.innerHeight) list.style.minHeight = (y + window.innerHeight) + 'px';
@@ -2875,6 +2893,7 @@ window.addEventListener('scroll', () => {
     setTimeout(() => { if (list) list.style.minHeight = ''; }, 1500);
     return;
   }
+  if (userDriven && d > 1500 && window.scrollY < 200) _scrollLog('allowed-to-top', _guardY, window.scrollY);
   _guardY = window.scrollY;
 }, {passive: true});
 let _scrollSaveT;

@@ -62,6 +62,7 @@ _EDITOR_ALLOW = [(m, _ed_re.compile(rx)) for m, rx in [
     ("GET",   r"^/login$"), ("POST", r"^/login$"),
     ("GET",   r"^/grok-login$"),
     ("GET",   r"^/api/whoami$"),
+    ("POST",  r"^/api/client-scroll-log$"),
     ("GET",   r"^/api/auction/capture/sessions$"),
     ("GET",   r"^/api/auction/capture/sessions/[^/]+/lots$"),
     ("PATCH", r"^/api/auction/capture/lots/[^/]+/values$"),
@@ -97,6 +98,15 @@ async def _editor_role_guard(request, call_next):
                 return RedirectResponse("/?tab=auction", status_code=302)
             return JSONResponse({"detail": "Grok login: not allowed (Auctions values only)"}, status_code=403)
     return await call_next(request)
+
+@app.post("/api/client-scroll-log")
+async def client_scroll_log(request: Request):
+    try:
+        b = await request.json()
+        print(f"[SCROLL] {b.get('kind')} {b.get('from')}->{b.get('to')} input={b.get('input')} ago={b.get('ago')}ms editor={b.get('editor')} stack={str(b.get('stack',''))[:800]!r}")
+    except Exception as e:
+        print(f"[SCROLL] bad log: {e}")
+    return {"ok": True}
 
 @app.get("/api/whoami")
 async def whoami(request: Request):
