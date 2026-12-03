@@ -2567,8 +2567,10 @@ async function loadAuctionItems(sessionId, useCache) {
 // Remembered view (this browser): last auction day, sort, scroll. Reopening the
 // page puts you right back where you were.
 const _VIEW_KEY = 'input_auction_view';
+var _BOOT_VIEW = (function () { try { return (typeof IS_EDITOR !== 'undefined' && IS_EDITOR) ? {} : (JSON.parse(localStorage.getItem('input_auction_view') || '{}') || {}); } catch (e) { return {}; } })();
 function _loadView() { try { return JSON.parse(localStorage.getItem(_VIEW_KEY) || '{}') || {}; } catch (e) { return {}; } }
 function _saveView(patch) {
+  if (IS_EDITOR) return;  // 12/3: Grok's login never saves or shares any view/scroll state
   try { localStorage.setItem(_VIEW_KEY, JSON.stringify(Object.assign(_loadView(), patch))); } catch (e) {}
   if (patch && patch.session) document.cookie = `input_auction_session=${encodeURIComponent(patch.session)}; path=/; max-age=31536000; samesite=lax`;
 }
@@ -2748,9 +2750,16 @@ function renderAuctionTable() {
   const _focusId = (_fa && _fa.id && _fa.id.startsWith('lot-notes-')) ? _fa.id : null;
   const _sel = _focusId ? [_fa.selectionStart, _fa.selectionEnd] : null;
   const _prevBox = document.getElementById('auction-scroll');
-  const _sv = _loadView();
-  const _keepY = (_prevBox && _prevBox.dataset.session === activeSession) ? window.scrollY
-    : (_sv.session === activeSession ? (_sv.scroll || 0) : null);
+  // 12/3: the saved scroll spot is used exactly ONCE -- when you first open the
+  // page. After that every redraw keeps wherever you are right now. Nothing Grok
+  // does (or any other tab writing the saved spot) can ever move your page.
+  const _sameBox = !!(_prevBox && _prevBox.dataset.session === activeSession);
+  let _keepY;
+  if (_sameBox) _keepY = window.scrollY;
+  else if (!window._viewRestored && !IS_EDITOR && _BOOT_VIEW.session === activeSession) _keepY = _BOOT_VIEW.scroll || 0;
+  else _keepY = window._viewRestored ? null : 0;
+  const _isInitialRestore = !window._viewRestored;
+  window._viewRestored = true;
   // 12/1: background refreshes (e.g. Grok saving values) used to rebuild the whole
   // table -- every row and photo torn down and re-laid-out -- which made the page
   // jump up and down. When the table frame is unchanged, patch only the rows whose
@@ -2818,9 +2827,15 @@ function renderAuctionTable() {
   const _box = document.getElementById('auction-scroll');
   _box.querySelectorAll('tbody > tr').forEach((tr, i) => { tr.dataset.h = String(_hashStr(rowList[i])); });
   // opening the page / switching days is an intended move (restore saved spot) -- let it through the guard
-  if (!(_prevBox && _prevBox.dataset.session === activeSession)) _userScrollAt = Date.now();
-  window.scrollTo(0, _keepY !== null ? _keepY : 0);
-  requestAnimationFrame(() => { _list.style.minHeight = ''; if (Math.abs(window.scrollY - (_keepY !== null ? _keepY : 0)) > 2) window.scrollTo(0, _keepY !== null ? _keepY : 0); });
+  if (_isInitialRestore) _userScrollAt = Date.now();
+  if (_keepY !== null) {
+    window.scrollTo(0, _keepY);
+    requestAnimationFrame(() => { _list.style.minHeight = ''; if (Math.abs(window.scrollY - _keepY) > 2) window.scrollTo(0, _keepY); });
+  } else {
+    // you switched days yourself: start that day at the top
+    _list.style.minHeight = '';
+    if (Date.now() - _userScrollAt < 3000) window.scrollTo(0, 0);
+  }
   if (_focusId) {
     const t = document.getElementById(_focusId);
     if (t) { t.focus({preventScroll: true}); try { t.setSelectionRange(_sel[0], _sel[1]); } catch (e) {} }
@@ -2849,7 +2864,7 @@ window.addEventListener('scroll', () => {
 }, {passive: true});
 let _scrollSaveT;
 window.addEventListener('scroll', () => {
-  if (activeTab !== 'auction' || !activeSession) return;
+  if (IS_EDITOR || activeTab !== 'auction' || !activeSession) return;
   clearTimeout(_scrollSaveT);
   _scrollSaveT = setTimeout(() => _saveView({session: activeSession, scroll: window.scrollY}), 250);
 });
