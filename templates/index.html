@@ -2878,7 +2878,7 @@ window.addEventListener('pointerdown', e => {
 }, {capture: true});
 window.addEventListener('pointerup', () => { _sbDrag = false; }, {capture: true});
 function _scrollLog(kind, from, to) {
-  try { navigator.sendBeacon('/api/client-scroll-log', new Blob([JSON.stringify({kind, from, to, input: _lastInput, ago: Date.now() - _userScrollAt, editor: IS_EDITOR, stack: (new Error().stack || '').slice(0, 1500)})], {type: 'application/json'})); } catch (e) {}
+  try { fetch('/api/client-scroll-log', {method: 'POST', keepalive: true, credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind, from, to, input: _lastInput, ago: Date.now() - _userScrollAt, editor: IS_EDITOR, stack: (new Error().stack || '').slice(0, 1500)})}).catch(() => {}); } catch (e) {}
 }
 window.addEventListener('scroll', () => {
   if (activeTab !== 'auction') { _guardY = window.scrollY; return; }
