@@ -318,6 +318,7 @@ select.field-input { background: #fff; color: #0f172a; }
 .lot-grok-label.actioned { color:#eab308; }
 /* Auction lots: header row stays frozen while scrolling */
 /* one page scrollbar only: header sticks just under the 52px sticky nav */
+html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #auction-scroll .pdf-result-table { margin-top:0; }
 #auction-scroll thead th { position:sticky; top:52px; z-index:5; box-shadow:0 1px 0 var(--border); }
 .grok-input { width:100%; font-size:11px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px; margin-bottom:3px; box-sizing:border-box; }
@@ -2773,7 +2774,14 @@ function renderAuctionTable() {
     Array.from(_tbody.children).forEach(tr => { if (tr.id) byId[tr.id] = tr; });
     const keep = new Set(ids);
     const tmp = document.createElement('tbody');
-    const y0 = window.scrollY;
+    // 12/3: pin the first row you can see. Rows above/at it may be replaced (e.g. Grok
+    // saved a value) -- afterwards the page is nudged so that SAME row sits at the SAME
+    // spot on screen. Browser scroll-anchoring is turned off so it can't fight this.
+    let _anchorId = null, _anchorTop = 0;
+    for (const tr of _tbody.children) {
+      const r = tr.getBoundingClientRect();
+      if (r.bottom > 110) { _anchorId = tr.id; _anchorTop = r.top; break; }
+    }
     let prev = null;
     ids.forEach((id, i) => {
       let tr = byId[id];
@@ -2799,7 +2807,14 @@ function renderAuctionTable() {
       prev = tr;
     });
     Array.from(_tbody.children).forEach(tr => { if (!keep.has(tr.id)) tr.remove(); });
-    if (Math.abs(window.scrollY - y0) > 2) window.scrollTo(0, y0);
+    if (_anchorId) {
+      const a = document.getElementById(_anchorId);
+      if (a) {
+        const d = a.getBoundingClientRect().top - _anchorTop;
+        if (Math.abs(d) > 1) window.scrollBy(0, d);
+      }
+    }
+    _guardY = window.scrollY;
     return;
   }
   // 12/3: hold the page's current height while the table is swapped out, so the
