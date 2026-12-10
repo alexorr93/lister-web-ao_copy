@@ -4706,6 +4706,11 @@ async def dashboard(request: Request):
     inline = "null"
     inline_lots = "null"
     bid = nav["business_id"]
+    # 12/10: only the Intake tab shows tiles -- Upload/Fast Scan/Settings/etc.
+    # render immediately instead of waiting on the listings build.
+    _tab = (request.query_params.get("tab") or "intake").lower()
+    if _tab != "intake":
+        return templates.TemplateResponse("index.html", {"request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "intake", "inline_listings_json": "null", "inline_lot_skus_json": "null", "inline_categories_json": _category_picker_inline_json(), "is_editor": get_session_role(request) == "editor"})
     lots_task = asyncio.create_task(asyncio.to_thread(_lot_skus_by_recency, bid))
     try:
         listings, settings = await asyncio.gather(
@@ -4735,6 +4740,49 @@ async def get_shipping_policy_options(request: Request):
     }
 
 def _build_listings_payload(business_id: str, archived: bool = False, ready: bool = False) -> list:
+    """12/10 speed-up: ONE database round trip (intake_listings_payload RPC,
+    ~0.1s) instead of ~13 sequential REST calls (~2.5s) for the same data.
+    Output is identical to the legacy builder below, which stays as the
+    automatic fallback if the RPC ever errors."""
+    try:
+        mode = "archived" if archived else ("ready" if ready else "intake")
+        listings = supabase.rpc("intake_listings_payload", {"p_business_id": business_id, "p_mode": mode}).execute().data or []
+        if isinstance(listings, dict):
+            listings = [listings]
+        settings = get_ebay_settings(business_id)
+        default_cat_id = str(settings.get("EBAY_DEFAULT_CATEGORY_ID", "") or "")
+        default_motors_cat_id = str(settings.get("EBAY_DEFAULT_MOTORS_CATEGORY_ID", "") or "") or "26261"
+        for l in listings:
+            if not l.get("uploaded_at"):
+                l.pop("uploaded_at", None)
+        listings.sort(key=lambda l: l.get("uploaded_at") or l.get("created_at") or "", reverse=True)
+        for l in listings:
+            pid = str(l.get("photo_id") or "")
+            raw_photos = l.pop("group_photo_ids", None) or ([pid] if pid else [])
+            all_photos = ([pid] + [p for p in raw_photos if p != pid]) if pid else raw_photos
+            l["thumb_url"]  = photo_url(pid, thumb=True)
+            l["full_url"]   = photo_url(pid)
+            l["all_photos"] = [{"id": p, "thumb": photo_url(p, thumb=True), "full": photo_url(p)} for p in all_photos if p]
+            l["ebay_category_path"] = l.get("ebay_category_path") or ""
+            l["ebay_category_is_default"] = (
+                (l.get("category_mode") == "motors" and str(l.get("ebay_category_id") or "") == default_motors_cat_id)
+                or (l.get("category_mode") != "motors" and bool(default_cat_id) and str(l.get("ebay_category_id") or "") == default_cat_id)
+            )
+            l["price"]      = float(l.get("price") or 0)
+            l["price_used"] = float(l.get("price_used") or 0)
+            l["price_new"]  = float(l.get("price_new") or 0)
+            l["quantity"]   = int(l.get("quantity") or 1)
+            cond = str(l.get("condition") or "").strip().lower()
+            l["condition"] = cond if cond in ("new", "used", "new_other", "reman", "parts") else "used"
+            lt = str(l.get("listing_type") or "").strip().lower()
+            if lt not in ("auction", "fixed"):
+                l["listing_type"] = "fixed"
+        return listings
+    except Exception as e:
+        print(f"intake_listings_payload RPC failed, using legacy builder: {e}")
+        return _build_listings_payload_legacy(business_id, archived, ready)
+
+def _build_listings_payload_legacy(business_id: str, archived: bool = False, ready: bool = False) -> list:
     """Everything GET /api/listings returns, as plain data. Split out (8/21) so
     the Intake page route can build it server-side and INLINE it into the HTML
     -- same pre-built pattern as Inventory -- instead of the browser fetching
@@ -5211,7 +5259,7 @@ async def get_stuck_groups(request: Request):
         raise HTTPException(500, str(e))
 
 @app.get("/api/stats")
-async def get_stats(request: Request):
+def get_stats(request: Request):
     try:
         business_id = require_auth(request)
         if not business_id:
@@ -7416,7 +7464,7 @@ async def browse_result_dismiss(request: Request, result_id: int):
 
 
 @app.get("/api/browse-results/unseen-count")
-async def browse_results_unseen_count(request: Request):
+def browse_results_unseen_count(request: Request):
     """Count of unique non-dismissed browse results from the last 24 hours — deduped by item_id."""
     from datetime import datetime, timezone, timedelta
     business_id = get_business_id(request)
@@ -11727,7 +11775,7 @@ class CreateGroup(BaseModel):
     lot_suffix:    str = ""
 
 @app.post("/api/groups")
-async def create_group(body: CreateGroup, request: Request):
+def create_group(body: CreateGroup, request: Request):
     try:
         business_id = require_auth(request)
         # Check scan limit
@@ -18717,7 +18765,7 @@ async def shopify_sync_unignore(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 @app.get("/api/shopify-sync/sync-status")
-async def shopify_sync_status(request: Request, response: Response):
+def shopify_sync_status(request: Request, response: Response):
     business_id = require_auth(request)
     if not business_id:
         raise HTTPException(401, "Unauthorized")
@@ -18728,7 +18776,7 @@ async def shopify_sync_status(request: Request, response: Response):
     return {"last_synced_at": last}
 
 @app.get("/api/shopify-sync/today")
-async def shopify_sync_today(request: Request, response: Response, date: str = None, start: str = None, end: str = None):
+def shopify_sync_today(request: Request, response: Response, date: str = None, start: str = None, end: str = None):
     """Step 1: every eBay sale in the selected date range, matched against the last
     synced snapshot of live eBay/Shopify quantities (see /refresh above). Reads only
     from local tables — zero external API calls, so this is fast no matter how wide
