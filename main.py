@@ -3404,85 +3404,36 @@ async def backfill_ytd_history_worker():
         traceback.print_exc()
 
 async def analytics_cache_refresh_worker():
-    """Runs every 2 hours, for every business, proactively recomputing the
-    Analytics page's own DEFAULT view (last 30 days for /api/analytics,
-    2025-01 through the current month for monthly-trend) and saving it into
-    analytics_query_cache -- so opening the page with the default filters
-    (the overwhelming majority of page loads) hits a warm cache instead of
-    recomputing everything live, every single time. A genuinely different
-    date range (a custom filter change) still computes live on that first
-    request and gets cached from there, same read-through pattern -- this
-    worker just makes sure the COMMON case never has to pay that cost."""
+    """12/10: keeps the Analytics page pre-rendered. ~20s after boot and then
+    every 10 minutes it recomputes, in a background thread, every preset range
+    the page offers (Today, Last 7/30/90d, This Month, Last Month -- same UTC
+    date math as analytics.html) plus the default monthly trend, and holds the
+    results in memory (and the DB copy). Opening the page just returns those."""
     import asyncio, datetime as _dt
+    await asyncio.sleep(20)
     while True:
-        await asyncio.sleep(2 * 60 * 60)  # every 2 hours
         try:
-            biz_res = supabase.table("businesses").select("id").execute()
+            biz_res = await asyncio.to_thread(lambda: supabase.table("businesses").select("id").execute())
             business_ids = [b["id"] for b in (biz_res.data or [])]
             for biz_id in business_ids:
-                try:
-                    now = _dt.datetime.utcnow()
-                    a_end = now.strftime("%Y-%m-%d")
-                    a_start = (now - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
-                    a_payload = await asyncio.to_thread(_compute_analytics_payload, biz_id, a_start, a_end)
-                    _set_analytics_cache(biz_id, "analytics", a_start, a_end, a_payload)
-
-                    mt_start = "2025-01-01"
-                    mt_end = now.strftime("%Y-%m-01")
-                    mt_payload = await asyncio.to_thread(_compute_monthly_trend_payload, biz_id, mt_start, mt_end)
-                    _set_analytics_cache(biz_id, "monthly_trend", mt_start, mt_end, mt_payload)
-
-                    print(f"analytics_cache_refresh_worker: refreshed business {biz_id}")
-                except Exception as e:
-                    print(f"analytics_cache_refresh_worker: business {biz_id} failed: {e}")
+                now = _dt.datetime.utcnow()
+                today = now.date()
+                first_this = today.replace(day=1)
+                last_prev = first_this - _dt.timedelta(days=1)
+                ranges = [(today, today)] + [(today - _dt.timedelta(days=d), today) for d in (7, 30, 90)] \
+                         + [(first_this, today), (last_prev.replace(day=1), last_prev)]
+                jobs = [("analytics", a.isoformat(), b.isoformat()) for a, b in ranges]
+                jobs.append(("monthly_trend", "2025-01-01", now.strftime("%Y-%m-01")))
+                for endpoint, st, en in jobs:
+                    try:
+                        payload = await asyncio.to_thread(_analytics_compute, biz_id, endpoint, st, en)
+                        await asyncio.to_thread(_set_analytics_cache, biz_id, endpoint, st, en, payload)
+                    except Exception as e:
+                        print(f"analytics_cache_refresh_worker: {biz_id} {endpoint} {st}..{en} failed: {e}")
+                print(f"analytics_cache_refresh_worker: refreshed business {biz_id} ({len(jobs)} views)")
         except Exception as e:
             print(f"analytics_cache_refresh_worker error: {e}")
-
-# ---------------------------------------------------------------------------
-# Weekly sales chart (Analytics page, bottom). Sunday-Saturday weeks, all-time.
-# Precomputed in the Supabase table weekly_sales (refreshed by the
-# refresh_weekly_sales_rpc() SQL function, ~160ms) and held in an in-process
-# cache so /analytics inlines it with zero queries -- same "pre-built +
-# inlined" rule as Inventory. Worker warms it ~15s after boot and re-warms
-# every 10 min, so the chart is always ready before the page is opened.
-# ---------------------------------------------------------------------------
-_WEEKLY_SALES_CACHE = {}  # business_id (str) -> payload dict
-
-def _build_weekly_sales_payload(business_id) -> dict:
-    import datetime as _dt
-    rows, offset = [], 0
-    while True:
-        res = supabase.table("weekly_sales").select(
-            "week_start,week_end,orders,gross_revenue,refunds,sales_after_refunds,net_after_fees,is_complete"
-        ).eq("business_id", str(business_id)).order("week_start").range(offset, offset + 999).execute()
-        batch = res.data or []
-        rows.extend(batch)
-        if len(batch) < 1000:
-            break
-        offset += 1000
-    r2 = lambda v: round(float(v or 0), 2)
-    return {
-        "labels": [r["week_start"] for r in rows],
-        "week_end": [r["week_end"] for r in rows],
-        "orders": [int(r.get("orders") or 0) for r in rows],
-        "gross": [r2(r.get("gross_revenue")) for r in rows],
-        "refunds": [r2(r.get("refunds")) for r in rows],
-        "sales": [r2(r.get("sales_after_refunds")) for r in rows],
-        "net": [r2(r.get("net_after_fees")) for r in rows],
-        "complete": [bool(r.get("is_complete")) for r in rows],
-        "built_at": _dt.datetime.utcnow().isoformat() + "Z",
-    }
-
-def _refresh_weekly_sales_all():
-    supabase.rpc("refresh_weekly_sales_rpc", {}).execute()
-    biz_res = supabase.table("businesses").select("id").execute()
-    for b in (biz_res.data or []):
-        try:
-            payload = _build_weekly_sales_payload(b["id"])
-            if payload["labels"]:
-                _WEEKLY_SALES_CACHE[str(b["id"])] = payload
-        except Exception as e:
-            print(f"weekly_sales cache: business {b['id']} failed: {e}")
+        await asyncio.sleep(10 * 60)
 
 async def weekly_sales_refresh_worker():
     import asyncio
@@ -10432,10 +10383,47 @@ def _nearest_inventory_snapshot(business_id: str, date_str: str):
 # analytics_cache_refresh_worker (below) proactively recomputes the page's
 # own DEFAULT range every 2 hours regardless of whether anyone's looking, so
 # it's essentially always warm for the common case.
-ANALYTICS_CACHE_MAX_AGE_SECONDS = 2 * 60 * 60  # 2 hours
+ANALYTICS_CACHE_MAX_AGE_SECONDS = 15 * 60  # 12/10: background refresh after 15 min; stale copy still served instantly
+
+_ANALYTICS_MEM: dict = {}   # (biz, endpoint, start, end) -> (computed_epoch, payload)
+_ANALYTICS_REFRESHING: set = set()
+
+def _analytics_compute(business_id: str, endpoint: str, start: str, end: str):
+    if endpoint == "analytics":
+        return _compute_analytics_payload(business_id, start, end)
+    if endpoint == "monthly_trend":
+        return _compute_monthly_trend_payload(business_id, start, end)
+    raise ValueError(endpoint)
+
+def _kick_analytics_refresh(business_id: str, endpoint: str, start: str, end: str):
+    """Recompute in a background thread; the page keeps serving the last
+    rendered copy meanwhile. Never blocks a request."""
+    import threading
+    key = (business_id, endpoint, start, end)
+    if key in _ANALYTICS_REFRESHING:
+        return
+    _ANALYTICS_REFRESHING.add(key)
+    def _run():
+        try:
+            _set_analytics_cache(business_id, endpoint, start, end, _analytics_compute(business_id, endpoint, start, end))
+        except Exception as e:
+            print(f"analytics background refresh failed {key}: {e}")
+        finally:
+            _ANALYTICS_REFRESHING.discard(key)
+    threading.Thread(target=_run, daemon=True).start()
 
 def _get_analytics_cache(business_id: str, endpoint: str, start: str, end: str):
-    import datetime as _dt4
+    """12/10: always serve the last RENDERED copy instantly (memory first, then
+    the DB copy after a restart) -- if it's older than the max age, kick a
+    background recompute and still return the existing copy. Only a range that
+    has never been computed at all waits on a live compute."""
+    import time as _t, datetime as _dt4
+    key = (business_id, endpoint, start, end)
+    hit = _ANALYTICS_MEM.get(key)
+    if hit:
+        if _t.time() - hit[0] > ANALYTICS_CACHE_MAX_AGE_SECONDS:
+            _kick_analytics_refresh(business_id, endpoint, start, end)
+        return hit[1]
     res = supabase.table("analytics_query_cache").select("payload,computed_at")\
         .eq("business_id", business_id).eq("endpoint", endpoint)\
         .eq("start_date", start).eq("end_date", end).limit(1).execute()
@@ -10443,13 +10431,14 @@ def _get_analytics_cache(business_id: str, endpoint: str, start: str, end: str):
     if not row:
         return None
     computed_at = _dt4.datetime.fromisoformat(row["computed_at"].replace("Z", "+00:00"))
-    age = (_dt4.datetime.now(_dt4.timezone.utc) - computed_at).total_seconds()
-    if age > ANALYTICS_CACHE_MAX_AGE_SECONDS:
-        return None
+    _ANALYTICS_MEM[key] = (computed_at.timestamp(), row["payload"])
+    if (_dt4.datetime.now(_dt4.timezone.utc) - computed_at).total_seconds() > ANALYTICS_CACHE_MAX_AGE_SECONDS:
+        _kick_analytics_refresh(business_id, endpoint, start, end)
     return row["payload"]
 
 def _set_analytics_cache(business_id: str, endpoint: str, start: str, end: str, payload: dict):
-    import datetime as _dt4
+    import datetime as _dt4, time as _t
+    _ANALYTICS_MEM[(business_id, endpoint, start, end)] = (_t.time(), payload)
     record = {
         "business_id": business_id, "endpoint": endpoint, "start_date": start, "end_date": end,
         "payload": payload, "computed_at": _dt4.datetime.now(_dt4.timezone.utc).isoformat(),
