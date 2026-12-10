@@ -8727,6 +8727,30 @@ def _rebuild_acquisitions_cache(business_id: str) -> dict:
     import time as _t
     payload = _build_acquisitions_payload(business_id)
     _acquisitions_page_cache[business_id] = (_t.time(), payload)
+    # 12/10: also persist it, so a restart/deploy doesn't leave the Lots page
+    # waiting ~10s on a cold rebuild -- the first request after boot serves
+    # this saved copy instantly while a fresh one builds in the background.
+    try:
+        supabase.table("page_payload_cache").upsert({
+            "business_id": business_id, "key": "acquisitions", "payload": __import__("fastapi.encoders", fromlist=["jsonable_encoder"]).jsonable_encoder(payload),
+            "built_at": datetime.utcnow().isoformat()}, on_conflict="business_id,key").execute()
+    except Exception as e:
+        print(f"acquisitions cache persist failed: {e}")
+    return payload
+
+def _load_persisted_acquisitions(business_id: str):
+    import time as _t
+    try:
+        rows = supabase.table("page_payload_cache").select("payload").eq("business_id", business_id)\
+            .eq("key", "acquisitions").limit(1).execute().data or []
+    except Exception as e:
+        print(f"acquisitions persisted cache read failed: {e}")
+        return None
+    if not rows:
+        return None
+    payload = rows[0]["payload"]
+    # stamp as old so the next request also triggers a refresh if needed
+    _acquisitions_page_cache[business_id] = (_t.time() - 10 * 60, payload)
     return payload
 
 def _kick_acquisitions_rebuild(business_id: str):
@@ -8760,6 +8784,11 @@ async def list_acquisitions(request: Request, refresh: int = 0):
         if _t.time() - hit[0] > 5 * 60:
             _kick_acquisitions_rebuild(business_id)  # stale-while-revalidate
         return hit[1]
+    if not refresh:
+        saved = await _aio.to_thread(_load_persisted_acquisitions, business_id)
+        if saved is not None:
+            _kick_acquisitions_rebuild(business_id)
+            return saved
     return await _aio.to_thread(_rebuild_acquisitions_cache, business_id)
 
 async def acquisitions_cache_warm_worker():
