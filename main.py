@@ -1680,6 +1680,71 @@ async def shopify_db_qty_guard_worker():
             print(f"[shopify-order-deduct] pass failed: {e}")
         await asyncio.sleep(300)
 
+async def _oneshot_restore_shopify_qty_20261210():
+    """12/10 one-time: put back Shopify qty that the old whole-catalog guard
+    falsely zeroed. Rows come from shopify_qty_restore_20261210 (eBay Active,
+    target = eBay qty minus eBay sales since that snapshot). Reads LIVE Shopify
+    qty first and only ever RAISES to target (never lowers). Records
+    live_before/status per row, so it is idempotent and auditable."""
+    import asyncio
+    await asyncio.sleep(60)
+    try:
+        rows = (supabase.table("shopify_qty_restore_20261210").select("*")
+                .is_("status", "null").limit(2000).execute().data or [])
+        if not rows:
+            return
+        biz = rows[0]["biz"]
+        domain, headers = await asyncio.to_thread(_reactivation_shopify_ctx, biz)
+        loc = await asyncio.to_thread(_get_shopify_primary_location_id, domain, headers)
+        if not loc:
+            print("[shopify-qty-restore] no location"); return
+        done = 0
+        for i in range(0, len(rows), 50):
+            chunk = rows[i:i+50]
+            def _run(chunk=chunk):
+                gids = [f"gid://shopify/ProductVariant/{r['vid']}" for r in chunk]
+                data = _reactivation_gql(domain, headers, """
+                  query($ids:[ID!]!,$loc:ID!){ nodes(ids:$ids){ ... on ProductVariant { id inventoryItem { id inventoryLevel(locationId:$loc){ quantities(names:["available"]){ quantity } } } } } }""",
+                  {"ids": gids, "loc": loc})
+                live = {}
+                for n in (data.get("nodes") or []):
+                    if n and n.get("id"):
+                        inv = n.get("inventoryItem") or {}
+                        q = ((inv.get("inventoryLevel") or {}).get("quantities") or [{}])[0].get("quantity")
+                        live[n["id"].rsplit("/", 1)[-1]] = (inv.get("id"), int(q or 0))
+                sets, results = [], []
+                for r in chunk:
+                    inv_id, before = live.get(r["vid"], (None, None))
+                    if not inv_id:
+                        results.append((r, None, "variant_not_found"))
+                    elif before >= int(r["target"]):
+                        results.append((r, before, "already_ok"))
+                    else:
+                        sets.append({"inventoryItemId": inv_id, "locationId": loc, "quantity": int(r["target"])})
+                        results.append((r, before, "restored"))
+                if sets:
+                    d = _reactivation_gql(domain, headers, """
+                      mutation($input: InventorySetQuantitiesInput!){ inventorySetQuantities(input:$input){ userErrors { message } } }""",
+                      {"input": {"reason": "correction", "name": "available", "ignoreCompareQuantity": True, "quantities": sets}})
+                    ue = (d.get("inventorySetQuantities") or {}).get("userErrors") or []
+                    if ue:
+                        raise Exception(str(ue)[:300])
+                for r, before, st in results:
+                    supabase.table("shopify_qty_restore_20261210").update({"live_before": before, "status": st})\
+                        .eq("vid", r["vid"]).execute()
+                    if st == "restored":
+                        supabase.table("shopify_inventory").update({"quantity": int(r["target"])})\
+                            .eq("business_id", biz).eq("id", r["vid"]).execute()
+                return sum(1 for x in results if x[2] == "restored")
+            try:
+                done += await asyncio.to_thread(_run)
+            except Exception as e:
+                print(f"[shopify-qty-restore] chunk {i} failed: {e}")
+            await asyncio.sleep(1)
+        print(f"[shopify-qty-restore] done: restored {done} of {len(rows)}")
+    except Exception as e:
+        print(f"[shopify-qty-restore] failed: {e}")
+
 async def lot_sku_autofill_worker():
     """Every 20s: give any scanned, unpublished listing with no SKU the lot that
     was stored on its upload group ("LOT-" or "LOT-SUFFIX"). Runs server-side so
@@ -1767,6 +1832,7 @@ async def start_background_jobs():
     asyncio.create_task(_oneshot_shopify_google_attrs_backfill())  # 10/16: one-time brand+condition backfill from eBay to Shopify
     asyncio.create_task(browse_search_daily_worker())
     asyncio.create_task(shopify_reactivation_worker())  # 10/6: one-time Shopify reactivation from shopify_reactivation_plan (Shopify calls only)
+    asyncio.create_task(_oneshot_restore_shopify_qty_20261210())  # 12/10: one-time restore of falsely zeroed Shopify qty
     asyncio.create_task(shopify_db_qty_guard_worker())  # 12/10: ORDER-DRIVEN eBay sale -> Shopify qty deduction (was whole-catalog compare)
     asyncio.create_task(ebay_listing_backup_worker())  # 11/18: nightly 1-5am Denver, new listings only, 500/night cap
 
