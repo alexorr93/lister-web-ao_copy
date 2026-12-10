@@ -3255,11 +3255,11 @@ async def order_sync_worker():
                             # BEFORE recalculating lot profits, so profits always reflect
                             # full shipping. No button pressing required — this is the
                             # same automatic 20-minute cycle as the order sync itself.
-                            apply_shipping_matches(biz_id)
+                            await asyncio.to_thread(apply_shipping_matches, biz_id)  # 12/10: off the event loop (froze page loads ~5s)
                         except Exception as e:
                             print(f"order_sync_worker: shipping match failed for business {biz_id} (order sync unaffected): {e}")
                         try:
-                            apply_acquisition_profits(biz_id)
+                            await asyncio.to_thread(apply_acquisition_profits, biz_id)  # 12/10: off the event loop
                         except Exception as e:
                             print(f"order_sync_worker: recalculate failed for business {biz_id} (order sync unaffected): {e}")
                     if not backfilled:
@@ -4574,6 +4574,7 @@ async def admin_delete_business(business_id: str, request: Request):
         raise HTTPException(401, "Unauthorized")
     try:
         supabase.table("sessions").delete().eq("business_id", business_id).execute()
+        _sec.invalidate_caches()
         supabase.table("listings").delete().eq("business_id", business_id).execute()
         supabase.table("listing_groups").delete().eq("business_id", business_id).execute()
         supabase.table("businesses").delete().eq("id", business_id).execute()
@@ -4625,13 +4626,23 @@ def require_auth(request: Request):
     token = request.cookies.get("session_id")
     if not token:
         return None
-    try:
-        res = supabase.table("sessions").select("business_id").eq("token", token).execute()
-        if res.data:
-            return res.data[0]["business_id"]
-    except Exception:
-        pass
-    return None
+    # 12/10: uses the security layer's session cache (60s, cleared on logout /
+    # device revoke) instead of a blocking DB round trip on every request --
+    # that per-request lookup ran on the event loop and serialized page loads.
+    row = _sec.session_row(token)
+    return row.get("business_id") if row else None
+
+_BIZ_INFO_CACHE: dict = {}  # business_id -> (row, fetched_at)
+
+def _biz_row(business_id):
+    import time as _t
+    hit = _BIZ_INFO_CACHE.get(business_id)
+    if hit and _t.time() - hit[1] < 300:
+        return hit[0]
+    res = supabase.table("businesses").select("is_admin,name,email").eq("id", business_id).limit(1).execute()
+    row = res.data[0] if res.data else {}
+    _BIZ_INFO_CACHE[business_id] = (row, _t.time())
+    return row
 
 def get_business_info(request: Request):
     """Returns (business_id, is_admin) or (None, False)."""
@@ -4639,13 +4650,11 @@ def get_business_info(request: Request):
     if not token:
         return None, False
     try:
-        res = supabase.table("sessions").select("business_id").eq("token", token).execute()
-        if not res.data:
+        row = _sec.session_row(token)
+        if not row:
             return None, False
-        bid = res.data[0]["business_id"]
-        biz = supabase.table("businesses").select("is_admin").eq("id", bid).execute()
-        is_admin = bool(biz.data[0]["is_admin"]) if biz.data else False
-        return bid, is_admin
+        bid = row["business_id"]
+        return bid, bool(_biz_row(bid).get("is_admin"))
     except Exception:
         pass
     return None, False
@@ -4657,10 +4666,8 @@ def get_nav_context(request: Request):
     business_id, is_admin = get_business_info(request)
     if not business_id:
         return None
-    account_label = ""
-    biz = supabase.table("businesses").select("name,email").eq("id", business_id).limit(1).execute()
-    if biz.data:
-        account_label = biz.data[0].get("email") or biz.data[0].get("name") or ""
+    b = _biz_row(business_id)
+    account_label = b.get("email") or b.get("name") or ""
     return {"business_id": business_id, "is_admin": is_admin, "account_label": account_label}
 
 def _lot_skus_by_recency(business_id):
@@ -20085,6 +20092,8 @@ async def logout(request: Request):
             supabase.table("sessions").delete().eq("token", token).execute()
         except Exception:
             pass
+        _sec.invalidate_caches()
+        _SESSION_ROLE_CACHE.pop(token, None)
     resp = RedirectResponse("/login", status_code=302)
     resp.delete_cookie("session_id")
     return resp
