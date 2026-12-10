@@ -1595,53 +1595,90 @@ async def shopify_reactivation_worker():
         await asyncio.sleep(120)
 
 async def shopify_db_qty_guard_worker():
-    """Every 20 min, DB-only (no eBay calls): for every ACTIVE Shopify product
-    linked to an eBay listing, target = eBay qty available (daily sync) minus
-    eBay orders since that listing's sync (orders sync every 20 min), 0 if the
-    eBay listing isn't Active. Only ever LOWERS Shopify qty -- never raises --
-    so a Shopify-side sale (which eBay doesn't know about) can't be undone."""
+    """12/10 rewrite -- ORDER-DRIVEN. The old version compared the whole Shopify
+    catalog against Lister's eBay snapshot every 20 min and zeroed anything it
+    couldn't find there as Active (new listings not synced yet, or a partial
+    eBay sync briefly marking live listings Ended) -- and since it never raised
+    qty, every false zero stuck forever (~940 in-stock items hidden on Shopify).
+
+    Now it only acts on eBay SALES: for each new eBay order line (orders table,
+    synced in the last 3 days, not yet in shopify_ebay_order_applied), take the
+    sold qty off that item's linked Shopify product (read live Shopify qty,
+    set max(0, live - sold)). Each order line is applied exactly once and logged
+    in shopify_ebay_order_applied. Nothing else on Shopify is ever touched.
+    Kill switch: app_settings SHOPIFY_DB_QTY_GUARD = 'false'."""
     import asyncio
     await asyncio.sleep(90)
     while True:
         try:
-            res = supabase.rpc("shopify_db_qty_targets", {}).execute()
+            res = supabase.rpc("shopify_ebay_order_deductions", {}).execute()
             todo = res.data or []
             by_biz = {}
             for t in todo:
                 by_biz.setdefault(t["business_id"], []).append(t)
-            for biz, items in by_biz.items():
+            for biz, lines in by_biz.items():
                 if (get_ebay_settings(biz) or {}).get("SHOPIFY_DB_QTY_GUARD", "true") != "true":
+                    continue
+                linked = [l for l in lines if l.get("variant_id")]
+                for l in lines:
+                    if not l.get("variant_id"):
+                        supabase.table("shopify_ebay_order_applied").upsert({
+                            "order_line_id": l["order_line_id"], "business_id": biz,
+                            "legacy_item_id": l.get("legacy_item_id"), "qty": l.get("qty"),
+                            "status": "no_shopify_link"}, on_conflict="order_line_id").execute()
+                if not linked:
                     continue
                 domain, headers = await asyncio.to_thread(_reactivation_shopify_ctx, biz)
                 loc = await asyncio.to_thread(_get_shopify_primary_location_id, domain, headers)
                 if not loc:
+                    print("[shopify-order-deduct] no Shopify location -- skipping")
                     continue
-                for i in range(0, len(items), 50):
-                    chunk = items[i:i+50]
-                    rows = [{"id": None, "shopify_variant_id": c["variant_id"], "shopify_product_id": c["product_id"],
-                             "target_qty": c["target_qty"]} for c in chunk]
-                    try:
-                        def _push(rows=rows):
-                            gids = [f"gid://shopify/ProductVariant/{r['shopify_variant_id']}" for r in rows]
+                for l in linked:
+                    def _apply(l=l):
+                        row = {"order_line_id": l["order_line_id"], "business_id": biz,
+                               "legacy_item_id": l.get("legacy_item_id"), "qty": l.get("qty"),
+                               "shopify_product_id": l.get("product_id"), "shopify_variant_id": l.get("variant_id")}
+                        try:
                             data = _reactivation_gql(domain, headers, """
-                              query($ids:[ID!]!){ nodes(ids:$ids){ ... on ProductVariant { id inventoryItem { id } } } }""", {"ids": gids})
-                            inv = {n["id"].rsplit("/", 1)[-1]: (n.get("inventoryItem") or {}).get("id") for n in (data.get("nodes") or []) if n}
-                            q = [{"inventoryItemId": inv[r["shopify_variant_id"]], "locationId": loc, "quantity": int(r["target_qty"])}
-                                 for r in rows if inv.get(r["shopify_variant_id"])]
-                            if q:
-                                _reactivation_gql(domain, headers, """
-                                  mutation($input: InventorySetQuantitiesInput!){ inventorySetQuantities(input:$input){ userErrors { message } } }""",
-                                  {"input": {"reason": "correction", "name": "available", "ignoreCompareQuantity": True, "quantities": q}})
-                            for r in rows:
-                                supabase.table("shopify_inventory").update({"quantity": int(r["target_qty"])})\
-                                    .eq("business_id", biz).eq("product_id", r["shopify_product_id"]).execute()
-                        await asyncio.to_thread(_push)
-                        print(f"[shopify-db-qty-guard] lowered {len(chunk)} Shopify qty(s) for {biz}")
-                    except Exception as e:
-                        print(f"[shopify-db-qty-guard] push failed: {e}")
+                              query($id:ID!,$loc:ID!){ node(id:$id){ ... on ProductVariant { inventoryItem { id inventoryLevel(locationId:$loc){ quantities(names:["available"]){ quantity } } } } } }""",
+                              {"id": f"gid://shopify/ProductVariant/{l['variant_id']}", "loc": loc})
+                            inv = ((data.get("node") or {}).get("inventoryItem") or {})
+                            if not inv.get("id"):
+                                row.update(status="error", error="variant not found on Shopify")
+                            else:
+                                lvl = (inv.get("inventoryLevel") or {}).get("quantities") or [{}]
+                                before = int(lvl[0].get("quantity") or 0)
+                                after = max(0, before - int(l.get("qty") or 1))
+                                row.update(before_qty=before, after_qty=after)
+                                if after == before:
+                                    row["status"] = "already_zero"
+                                else:
+                                    d = _reactivation_gql(domain, headers, """
+                                      mutation($input: InventorySetQuantitiesInput!){ inventorySetQuantities(input:$input){ userErrors { message } } }""",
+                                      {"input": {"reason": "correction", "name": "available", "ignoreCompareQuantity": True,
+                                                 "quantities": [{"inventoryItemId": inv["id"], "locationId": loc, "quantity": after}]}})
+                                    ue = (d.get("inventorySetQuantities") or {}).get("userErrors") or []
+                                    if ue:
+                                        row.update(status="error", error=str(ue)[:300])
+                                    else:
+                                        row["status"] = "applied"
+                                        supabase.table("shopify_inventory").update({"quantity": after})\
+                                            .eq("business_id", biz).eq("id", l["variant_id"]).execute()
+                        except Exception as e:
+                            row.update(status="error", error=str(e)[:300])
+                        if row.get("status") == "error":
+                            # leave unapplied so the next pass retries; just log
+                            print(f"[shopify-order-deduct] {l['order_line_id']} failed: {row.get('error')}")
+                            return row
+                        supabase.table("shopify_ebay_order_applied").upsert(row, on_conflict="order_line_id").execute()
+                        return row
+                    r = await asyncio.to_thread(_apply)
+                    if r.get("status") == "applied":
+                        print(f"[shopify-order-deduct] eBay sale {l['order_line_id']} item {l.get('legacy_item_id')}: "
+                              f"Shopify {r.get('before_qty')} -> {r.get('after_qty')}")
         except Exception as e:
-            print(f"[shopify-db-qty-guard] pass failed: {e}")
-        await asyncio.sleep(1200)
+            print(f"[shopify-order-deduct] pass failed: {e}")
+        await asyncio.sleep(300)
 
 async def lot_sku_autofill_worker():
     """Every 20s: give any scanned, unpublished listing with no SKU the lot that
@@ -1730,7 +1767,7 @@ async def start_background_jobs():
     asyncio.create_task(_oneshot_shopify_google_attrs_backfill())  # 10/16: one-time brand+condition backfill from eBay to Shopify
     asyncio.create_task(browse_search_daily_worker())
     asyncio.create_task(shopify_reactivation_worker())  # 10/6: one-time Shopify reactivation from shopify_reactivation_plan (Shopify calls only)
-    asyncio.create_task(shopify_db_qty_guard_worker())  # 10/6: DB-only eBay->Shopify qty lowering, no eBay calls
+    asyncio.create_task(shopify_db_qty_guard_worker())  # 12/10: ORDER-DRIVEN eBay sale -> Shopify qty deduction (was whole-catalog compare)
     asyncio.create_task(ebay_listing_backup_worker())  # 11/18: nightly 1-5am Denver, new listings only, 500/night cap
 
 async def browse_search_daily_worker():
