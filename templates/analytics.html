@@ -246,6 +246,17 @@ h2 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spa
     <canvas id="biz-appreciation-chart" height="90"></canvas>
   </div>
 
+  <h2 style="margin-top:28px;">Days to Profit by Load</h2>
+  <div class="sub" style="margin-bottom:10px;">Each point is a load, oldest purchase on the left. Days run from its first listing to when payouts passed cost plus freight. Lower is faster. Tap a point for details.</div>
+  <div style="display:flex;gap:6px;margin-bottom:10px;">
+    <button class="btn btn-primary" id="dtp-range-ytd" onclick="setDtpRange('ytd')">YTD</button>
+    <button class="btn" id="dtp-range-all" onclick="setDtpRange('all')">All Time</button>
+  </div>
+  <div class="summary-card" style="padding:16px;">
+    <div style="position:relative;height:340px;"><canvas id="days-to-profit-chart"></canvas></div>
+    <div class="note" id="days-to-profit-note" style="font-size:11px;color:var(--muted);margin-top:8px;"></div>
+  </div>
+
   <h2 style="margin-top:28px;">Weekly Net Sales</h2>
   <div class="sub" style="margin-bottom:10px;">Net after refunds and selling fees, Sunday–Saturday weeks. The current week is dashed until it closes.</div>
   <div style="display:flex;gap:6px;margin-bottom:10px;">
@@ -1082,6 +1093,98 @@ function setGeoRange(r) {
   renderGeoSalesChart();
 }
 try { renderGeoSalesChart(); } catch (e) { console.error('geo sales chart failed', e); }
+
+// ---- Days to Profit by Load (inlined, 20-min background swap) ----
+let dtpData = {{ inline_lot_profit_json | safe }};
+let dtpChart = null;
+let dtpRange = 'ytd';
+function dtpRows() {
+  const n = new Date();
+  const today = Date.UTC(n.getFullYear(), n.getMonth(), n.getDate());
+  const from = dtpRange === 'ytd' ? n.getFullYear() + '-01-01' : '';
+  const days = (a, b) => Math.max(0, Math.round((b - a) / 86400000));
+  const rows = ((dtpData && dtpData.rows) || []).filter(r => r.bought >= from).map(r => {
+    const s = Date.parse(r.start + 'T00:00:00Z');
+    return { ...r, days: days(s, r.done ? Date.parse(r.done + 'T00:00:00Z') : today), age: days(s, today) };
+  });
+  // Trend: average of the last 10 loads, unprofitable ones at their days so far. Stops at
+  // loads listed 90+ days ago: newer ones can't have a long time yet, so including them
+  // would always make the right edge look like it's improving.
+  const last = [];
+  rows.forEach(r => {
+    if (r.age >= 90) { last.push(r.days); if (last.length > 10) last.shift(); }
+    r.avg = r.age >= 90 && last.length >= 5 ? Math.round(last.reduce((a, b) => a + b, 0) / last.length) : null;
+  });
+  return rows;
+}
+function renderDaysToProfit() {
+  const canvas = document.getElementById('days-to-profit-chart');
+  const note = document.getElementById('days-to-profit-note');
+  if (!canvas) return;
+  const rows = dtpRows();
+  if (dtpChart) { dtpChart.destroy(); dtpChart = null; }
+  if (!rows.length) { if (note) note.textContent = 'No loads to show yet.'; return; }
+  const r = rows.length > 80 ? 4 : 5;
+  dtpChart = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels: rows.map(x => x.sku),
+      datasets: [
+        { label: 'Profitable', data: rows.map(x => x.done ? x.days : null), showLine: false, pointStyle: 'circle', pointRadius: r, pointHoverRadius: r + 3, backgroundColor: '#3b82f6', borderColor: '#1e2535', borderWidth: 1 },
+        { label: 'Not profitable yet (days so far)', data: rows.map(x => x.done ? null : x.days), showLine: false, pointStyle: 'triangle', pointRadius: r + 1, pointHoverRadius: r + 4, backgroundColor: '#d97706', borderColor: '#1e2535', borderWidth: 1 },
+        { label: 'Last-10 average (loads 90+ days old)', data: rows.map(x => x.avg), pointStyle: 'line', pointRadius: 0, pointHoverRadius: 0, borderColor: '#cbd5e1', backgroundColor: '#cbd5e1', borderWidth: 2, tension: 0.25, spanGaps: true },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', align: 'start', labels: { color: '#f1f5f9', usePointStyle: true, boxWidth: 10, font: { size: 11 } } },
+        tooltip: {
+          filter: c => c.raw != null,
+          callbacks: {
+            title: it => { const x = rows[it[0].dataIndex]; return x.sku + (x.name ? ' · ' + x.name : ''); },
+            label: c => {
+              const x = rows[c.dataIndex];
+              if (c.datasetIndex === 2) return `Last 10 average: ${x.avg} days`;
+              return x.done ? `Profitable in ${x.days} days` : `Not profitable after ${x.days} days`;
+            },
+            afterBody: it => {
+              const x = rows[it[0].dataIndex];
+              return [`Bought ${fmtWeekDay(x.bought)}`, `Cost + freight: $${x.cost.toLocaleString()}`, `Profit: ${x.profit < 0 ? '-' : ''}$${Math.abs(x.profit).toLocaleString()}`];
+            },
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: '#94a3b8', autoSkip: true, autoSkipPadding: 6, maxRotation: 90, minRotation: 60, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, title: { display: true, text: 'Days to profit', color: '#94a3b8' }, ticks: { color: '#94a3b8', precision: 0 }, grid: { color: '#2d3348' } },
+      },
+    },
+  });
+  if (note) {
+    const fair = rows.filter(x => x.age >= 30), paid = rows.filter(x => x.done);
+    const avg = a => a.length ? Math.round(a.reduce((s, x) => s + x.days, 0) / a.length) : '—';
+    note.textContent = `${rows.length} loads · ${paid.length} profitable, average ${avg(paid)} days · counting unprofitable ones so far: ${avg(fair)} days (loads listed 30+ days)`;
+  }
+}
+function setDtpRange(v) {
+  dtpRange = v;
+  ['ytd', 'all'].forEach(x => { const b = document.getElementById('dtp-range-' + x); if (b) b.className = x === v ? 'btn btn-primary' : 'btn'; });
+  renderDaysToProfit();
+}
+async function refreshDaysToProfit() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/api/analytics/days-to-profit');
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d && d.rows && d.rows.length && d.built_at !== (dtpData && dtpData.built_at)) { dtpData = d; renderDaysToProfit(); }
+  } catch (e) { /* keep showing the last good chart */ }
+}
+try { renderDaysToProfit(); } catch (e) { console.error('days to profit chart failed', e); }
+setInterval(refreshDaysToProfit, 20 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDaysToProfit(); });
 
 // ---- Monthly Snapshot (bottom block; inlined, 20-min background swap) ----
 let monthlySnap = {{ inline_monthly_snapshot_json | safe }};

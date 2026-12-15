@@ -3482,6 +3482,39 @@ def _refresh_weekly_sales_all():
         except Exception as e:
             print(f"weekly_sales cache: business {b['id']} failed: {e}")
 
+# Days to Profit chart (Analytics): one point per load, first listing -> the day
+# payouts passed landed cost. Dates are precomputed on acquisitions
+# (arrived_date / profit_date), so building this is one small SELECT.
+_LOT_PROFIT_CACHE = {}  # business_id (str) -> payload dict
+
+def _build_lot_profit_payload(business_id) -> dict:
+    import datetime as _dt
+    rows = supabase.table("acquisitions").select(
+        "id,sku,name,date,cost,freight_other,profit,arrived_date,arrived_source,profit_date"
+    ).eq("business_id", str(business_id)).order("date").order("sku").execute().data or []
+    out = []
+    for r in rows:
+        landed = float(r.get("cost") or 0) + float(r.get("freight_other") or 0)
+        profit = float(r.get("profit") or 0)
+        # Needs a real start date, a real cost ($1 placeholders skew it), and -- if it's
+        # already profitable -- a known day it got there.
+        if not r.get("date") or not r.get("arrived_date") or r.get("arrived_source") == "purchase" or landed <= 1:
+            continue
+        if profit > 1 and not r.get("profit_date"):
+            continue
+        out.append({"sku": r.get("sku") or "", "name": r.get("name") or "", "bought": r["date"], "start": r["arrived_date"],
+                    "done": r.get("profit_date"), "cost": round(landed), "profit": round(profit)})
+    return {"rows": out, "built_at": _dt.datetime.utcnow().isoformat() + "Z"}
+
+def _refresh_lot_profit_all():
+    biz_res = supabase.table("businesses").select("id").execute()
+    for b in (biz_res.data or []):
+        try:
+            supabase.rpc("refresh_lot_profit_dates", {"biz_id": str(b["id"])}).execute()
+            _LOT_PROFIT_CACHE[str(b["id"])] = _build_lot_profit_payload(b["id"])
+        except Exception as e:
+            print(f"lot_profit cache: business {b['id']} failed: {e}")
+
 async def weekly_sales_refresh_worker():
     import asyncio
     await asyncio.sleep(15)
@@ -3491,6 +3524,10 @@ async def weekly_sales_refresh_worker():
             print("weekly_sales_refresh_worker: refreshed")
         except Exception as e:
             print(f"weekly_sales_refresh_worker error: {e}")
+        try:
+            await asyncio.to_thread(_refresh_lot_profit_all)
+        except Exception as e:
+            print(f"lot_profit refresh error: {e}")
         await asyncio.sleep(10 * 60)
 
 # ---------------------------------------------------------------------------
@@ -6985,6 +7022,14 @@ async def analytics_page(request: Request):
         except Exception as e:
             print(f"analytics_page: failed to inline geo sales: {e}")
             geo_sales = {"rows": []}
+    lot_profit = _LOT_PROFIT_CACHE.get(str(business_id))
+    if lot_profit is None:
+        try:
+            import asyncio as _asyncio
+            lot_profit = await _asyncio.to_thread(_build_lot_profit_payload, business_id)
+        except Exception as e:
+            print(f"analytics_page: failed to inline days to profit: {e}")
+            lot_profit = {"rows": []}
     monthly_snapshot = {"rows": []}
     try:
         import asyncio as _asyncio
@@ -6995,6 +7040,7 @@ async def analytics_page(request: Request):
         "request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "analytics",
         "inline_monthly_snapshot_json": _json.dumps(monthly_snapshot),
         "inline_geo_sales_json": _json.dumps(geo_sales),
+        "inline_lot_profit_json": _json.dumps(lot_profit).replace("</", "<\\/"),
         "inline_biz_app_1m_json": _json.dumps(inline_biz_app_1m),
         "inline_biz_app_3m_json": _json.dumps(inline_biz_app_3m),
         "inline_weekly_sales_json": _json.dumps(weekly_sales),
@@ -7060,6 +7106,17 @@ async def api_weekly_sales(request: Request):
     if payload is None:
         import asyncio as _asyncio
         payload = await _asyncio.to_thread(_build_weekly_sales_payload, business_id)
+    return payload
+
+@app.get("/api/analytics/days-to-profit")
+async def api_days_to_profit(request: Request):
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    payload = _LOT_PROFIT_CACHE.get(str(business_id))
+    if payload is None:
+        import asyncio as _asyncio
+        payload = await _asyncio.to_thread(_build_lot_profit_payload, business_id)
     return payload
 
 @app.get("/api/analytics/geo-sales")
