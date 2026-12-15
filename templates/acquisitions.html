@@ -684,6 +684,13 @@ async function deleteAcquisitionRow(id, sku) {
   }
 }
 
+// Days since the load's first listing went up.
+function lotAge(a) {
+  if (!a.arrived_date) return null;
+  const n = new Date();
+  return Math.max(0, Math.round((Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) - Date.parse(a.arrived_date + 'T00:00:00Z')) / 86400000));
+}
+
 function renderTable() {
   if (!acquisitions.length) {
     document.getElementById('table-area').innerHTML = '<div class="empty">No acquisitions yet — add one above or import a CSV.</div>';
@@ -704,7 +711,7 @@ function renderTable() {
     return b.date.localeCompare(a.date);
   });
   let html = `<table><thead><tr>
-    <th>SKU</th><th>Profit</th><th>Active Listings</th><th>Added Today</th>
+    <th>SKU</th><th title="Days since the first listing from this load">Age</th><th>Profit</th><th>Active Listings</th><th>Added Today</th>
     <th>Lots</th><th>Payment_Method</th><th>Date</th><th>Cost</th><th>Freight/Other</th><th>Cash</th>
     <th>eBay</th><th>Shopify</th><th>Total_Payouts</th><th>ROI</th><th></th>
   </tr></thead><tbody>`;
@@ -717,6 +724,7 @@ function renderTable() {
       : '';
     html += `<tr>
       <td class="sku"${editCls} ${ed('sku')}>${escapeHtml(a.sku)}</td>
+      <td>${lotAge(a) ?? '<span class="muted">—</span>'}</td>
       <td class="${profitClass}">${fmtMoney(a.profit)}</td>
       <td>${fmtMoney(a.active_listings_value)} <span class="muted">(${a.active_listings_count ?? 0})</span></td>
       <td>${(a.added_today_count || 0) ? fmtMoney(a.added_today_value) + ' <span class="muted">(' + a.added_today_count + ')</span>' : '<span class="muted">—</span>'}</td>
@@ -747,6 +755,7 @@ function renderTable() {
   const totalAddedTodayCount = sorted.reduce((n, a) => n + (a.added_today_count || 0), 0);
   html += `<tr style="font-weight:800;border-top:2px solid var(--border);background:rgba(255,255,255,0.03);">
     <td>TOTAL (${sorted.length} lot${sorted.length===1?'':'s'})</td>
+    <td></td>
     <td class="${totalProfit >= 0 ? 'pos' : 'neg'}">${fmtMoney(totalProfit)}</td>
     <td>${fmtMoney(totalActiveListingsValue)} <span class="muted">(${totalActiveListingsCount})</span></td>
     <td>${totalAddedTodayCount ? fmtMoney(totalAddedTodayValue) + ' <span class="muted">(' + totalAddedTodayCount + ')</span>' : '<span class="muted">—</span>'}</td>
@@ -761,7 +770,7 @@ function renderTable() {
   </tr>`;
   html += `<tr class="muted" style="border-top:1px solid var(--border);">
     <td>Uncategorized (SKUs not matching any lot)</td>
-    <td></td>
+    <td></td><td></td>
     <td>${fmtMoney(uncategorized.active_listings_value)} (${uncategorized.active_listings_count})</td>
     <td></td>
     <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>

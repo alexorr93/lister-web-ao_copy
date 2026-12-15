@@ -7682,6 +7682,12 @@ def apply_acquisition_profits(business_id: str) -> dict:
     updated = res.data if isinstance(res.data, int) else 0
     _apply_cash_to_profit(business_id)
     _apply_shopify_sales_to_profit(business_id)
+    # Fills each new load's start date (arrived_date = first listing), which
+    # drives the "Age" column on Lots, and the day it turned profitable.
+    try:
+        supabase.rpc("refresh_lot_timing", {"biz_id": business_id}).execute()
+    except Exception as e:
+        print(f"refresh_lot_timing failed for {business_id}: {e}")
     return {"updated": updated}
 
 def _apply_cash_to_profit(business_id: str):
