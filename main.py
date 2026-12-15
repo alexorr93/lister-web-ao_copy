@@ -3424,6 +3424,7 @@ async def analytics_cache_refresh_worker():
                          + [(first_this, today), (last_prev.replace(day=1), last_prev)]
                 jobs = [("analytics", a.isoformat(), b.isoformat()) for a, b in ranges]
                 jobs.append(("monthly_trend", "2025-01-01", now.strftime("%Y-%m-01")))
+                jobs += [("biz_app_daily", "days:30", ""), ("biz_app_daily", "days:90", "")]
                 for endpoint, st, en in jobs:
                     try:
                         payload = await asyncio.to_thread(_analytics_compute, biz_id, endpoint, st, en)
@@ -3434,6 +3435,52 @@ async def analytics_cache_refresh_worker():
         except Exception as e:
             print(f"analytics_cache_refresh_worker error: {e}")
         await asyncio.sleep(10 * 60)
+
+# ---------------------------------------------------------------------------
+# Weekly sales chart (Analytics page, bottom). Sunday-Saturday weeks, all-time.
+# Precomputed in the Supabase table weekly_sales (refreshed by the
+# refresh_weekly_sales_rpc() SQL function, ~160ms) and held in an in-process
+# cache so /analytics inlines it with zero queries -- same "pre-built +
+# inlined" rule as Inventory. Worker warms it ~15s after boot and re-warms
+# every 10 min, so the chart is always ready before the page is opened.
+# ---------------------------------------------------------------------------
+_WEEKLY_SALES_CACHE = {}  # business_id (str) -> payload dict
+
+def _build_weekly_sales_payload(business_id) -> dict:
+    import datetime as _dt
+    rows, offset = [], 0
+    while True:
+        res = supabase.table("weekly_sales").select(
+            "week_start,week_end,orders,gross_revenue,refunds,sales_after_refunds,net_after_fees,is_complete"
+        ).eq("business_id", str(business_id)).order("week_start").range(offset, offset + 999).execute()
+        batch = res.data or []
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+        offset += 1000
+    r2 = lambda v: round(float(v or 0), 2)
+    return {
+        "labels": [r["week_start"] for r in rows],
+        "week_end": [r["week_end"] for r in rows],
+        "orders": [int(r.get("orders") or 0) for r in rows],
+        "gross": [r2(r.get("gross_revenue")) for r in rows],
+        "refunds": [r2(r.get("refunds")) for r in rows],
+        "sales": [r2(r.get("sales_after_refunds")) for r in rows],
+        "net": [r2(r.get("net_after_fees")) for r in rows],
+        "complete": [bool(r.get("is_complete")) for r in rows],
+        "built_at": _dt.datetime.utcnow().isoformat() + "Z",
+    }
+
+def _refresh_weekly_sales_all():
+    supabase.rpc("refresh_weekly_sales_rpc", {}).execute()
+    biz_res = supabase.table("businesses").select("id").execute()
+    for b in (biz_res.data or []):
+        try:
+            payload = _build_weekly_sales_payload(b["id"])
+            if payload["labels"]:
+                _WEEKLY_SALES_CACHE[str(b["id"])] = payload
+        except Exception as e:
+            print(f"weekly_sales cache: business {b['id']} failed: {e}")
 
 async def weekly_sales_refresh_worker():
     import asyncio
@@ -10393,6 +10440,8 @@ def _analytics_compute(business_id: str, endpoint: str, start: str, end: str):
         return _compute_analytics_payload(business_id, start, end)
     if endpoint == "monthly_trend":
         return _compute_monthly_trend_payload(business_id, start, end)
+    if endpoint == "biz_app_daily":   # start is "days:N"; force = skip the cache read, really recompute
+        return _compute_biz_app_daily_payload(business_id, int(start.split(":", 1)[1]), force=True)
     raise ValueError(endpoint)
 
 def _kick_analytics_refresh(business_id: str, endpoint: str, start: str, end: str):
@@ -11251,10 +11300,10 @@ def _compute_monthly_trend_payload(business_id: str, start_str: str, end_str: st
         "biz_app_total": biz_total,
     }
 
-def _compute_biz_app_daily_payload(business_id: str, days: int) -> dict:
+def _compute_biz_app_daily_payload(business_id: str, days: int, force: bool = False) -> dict:
     days = max(1, min(days, 366))  # sane bounds -- this table only goes back to 2025-12-01 anyway
     cache_key_start, cache_key_end = f"days:{days}", ""
-    cached = _get_analytics_cache(business_id, "biz_app_daily", cache_key_start, cache_key_end)
+    cached = None if force else _get_analytics_cache(business_id, "biz_app_daily", cache_key_start, cache_key_end)
     if cached is not None:
         return cached
 
