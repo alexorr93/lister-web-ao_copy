@@ -7727,6 +7727,7 @@ class AcquisitionCreate(BaseModel):
     cost: Optional[float] = None
     cash: Optional[float] = None
     freight_other: Optional[float] = None
+    pallets: Optional[float] = None
     notes: Optional[str] = None
 
 def apply_acquisition_profits(business_id: str) -> dict:
@@ -8135,7 +8136,7 @@ class AcquisitionEdit(BaseModel):
     cash: Optional[float] = None
     freight_other: Optional[float] = None
 
-ALLOWED_ACQ_EDIT_FIELDS = {"sku", "name", "payment_method", "date", "cost", "cash", "freight_other"}
+ALLOWED_ACQ_EDIT_FIELDS = {"sku", "name", "payment_method", "date", "cost", "cash", "freight_other", "pallets"}
 
 class AcquisitionSingleEdit(BaseModel):
     id: str
@@ -8163,12 +8164,13 @@ async def edit_acquisition_single(request: Request, body: AcquisitionSingleEdit)
             "sku": cur.get("sku"), "name": cur.get("name"), "payment_method": cur.get("payment_method"),
             "date": cur.get("date"), "cost": cur.get("cost"), "cash": cur.get("cash"),
             "freight_other": cur.get("freight_other"),
+            "pallets": cur.get("pallets"), "pallets_saved": True,
         }).execute()
     except Exception as e:
         raise HTTPException(500, f"Could not save undo history, aborting to be safe: {e}")
 
     value = body.value
-    if body.field in ("cost", "cash", "freight_other"):
+    if body.field in ("cost", "cash", "freight_other", "pallets"):
         try:
             value = float(value) if value not in (None, "") else None
         except (TypeError, ValueError):
@@ -8325,6 +8327,7 @@ async def undo_acquisitions_edit(request: Request):
     for h in (history_rows.data or []):
         try:
             supabase.table("acquisitions").update({
+                **({"pallets": h.get("pallets")} if h.get("pallets_saved") else {}),  # older snapshots never captured it
                 "sku": h.get("sku"), "name": h.get("name"), "payment_method": h.get("payment_method"),
                 "date": h.get("date"), "cost": h.get("cost"), "cash": h.get("cash"),
                 "freight_other": h.get("freight_other"),

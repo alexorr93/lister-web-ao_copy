@@ -121,6 +121,10 @@ tr:last-child td { border-bottom: none; }
         <div class="field-label">Freight/Other</div>
         <input type="number" step="0.01" class="field-input" id="new-freight-other" placeholder="0.00" autocomplete="off" data-lpignore="true" data-1p-ignore="true" name="new-freight-other-nofill-3k9p"/>
       </div>
+      <div>
+        <div class="field-label">Pallets</div>
+        <input type="number" step="1" min="0" class="field-input" id="new-pallets" placeholder="0" autocomplete="off" data-lpignore="true" data-1p-ignore="true" name="new-pallets-nofill-5h2d"/>
+      </div>
     </div>
     <div style="margin-top:10px;display:flex;gap:8px;align-items:center;">
       <button class="btn btn-primary" onclick="addAcquisition()">+ Add Row</button>
@@ -711,7 +715,7 @@ function renderTable() {
     return b.date.localeCompare(a.date);
   });
   let html = `<table><thead><tr>
-    <th>SKU</th><th title="Days since the first listing from this load">Age</th><th>Profit</th><th>Active Listings</th><th>Added Today</th>
+    <th>SKU</th><th title="Days since the first listing from this load">Age</th><th title="Pallets in the load, and cost + freight per pallet">Pallets</th><th>Profit</th><th>Active Listings</th><th>Added Today</th>
     <th>Lots</th><th>Payment_Method</th><th>Date</th><th>Cost</th><th>Freight/Other</th><th>Cash</th>
     <th>eBay</th><th>Shopify</th><th>Total_Payouts</th><th>ROI</th><th></th>
   </tr></thead><tbody>`;
@@ -725,6 +729,7 @@ function renderTable() {
     html += `<tr>
       <td class="sku"${editCls} ${ed('sku')}>${escapeHtml(a.sku)}</td>
       <td>${lotAge(a) ?? '<span class="muted">—</span>'}</td>
+      <td${editCls} ${ed('pallets', 'number')}>${a.pallets == null ? '<span class="muted">—</span>' : a.pallets + (a.pallets > 0 ? ' <span class="muted" style="white-space:nowrap;">($' + Math.round(((a.cost || 0) + (a.freight_other || 0)) / a.pallets).toLocaleString() + '/ea)</span>' : '')}</td>
       <td class="${profitClass}">${fmtMoney(a.profit)}</td>
       <td>${fmtMoney(a.active_listings_value)} <span class="muted">(${a.active_listings_count ?? 0})</span></td>
       <td>${(a.added_today_count || 0) ? fmtMoney(a.added_today_value) + ' <span class="muted">(' + a.added_today_count + ')</span>' : '<span class="muted">—</span>'}</td>
@@ -756,6 +761,7 @@ function renderTable() {
   html += `<tr style="font-weight:800;border-top:2px solid var(--border);background:rgba(255,255,255,0.03);">
     <td>TOTAL (${sorted.length} lot${sorted.length===1?'':'s'})</td>
     <td></td>
+    <td>${sorted.reduce((n, a) => n + (a.pallets || 0), 0) || ''}</td>
     <td class="${totalProfit >= 0 ? 'pos' : 'neg'}">${fmtMoney(totalProfit)}</td>
     <td>${fmtMoney(totalActiveListingsValue)} <span class="muted">(${totalActiveListingsCount})</span></td>
     <td>${totalAddedTodayCount ? fmtMoney(totalAddedTodayValue) + ' <span class="muted">(' + totalAddedTodayCount + ')</span>' : '<span class="muted">—</span>'}</td>
@@ -770,7 +776,7 @@ function renderTable() {
   </tr>`;
   html += `<tr class="muted" style="border-top:1px solid var(--border);">
     <td>Uncategorized (SKUs not matching any lot)</td>
-    <td></td><td></td>
+    <td></td><td></td><td></td>
     <td>${fmtMoney(uncategorized.active_listings_value)} (${uncategorized.active_listings_count})</td>
     <td></td>
     <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
@@ -792,6 +798,7 @@ async function addAcquisition() {
     cost: parseFloat(document.getElementById('new-cost').value) || null,
     cash: parseFloat(document.getElementById('new-cash').value) || null,
     freight_other: parseFloat(document.getElementById('new-freight-other').value) || null,
+    pallets: parseFloat(document.getElementById('new-pallets').value) || null,
   };
   const r = await fetch('/api/acquisitions', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
@@ -804,6 +811,7 @@ async function addAcquisition() {
   document.getElementById('new-cost').value = '';
   document.getElementById('new-cash').value = '';
   document.getElementById('new-freight-other').value = '';
+  document.getElementById('new-pallets').value = '';
   loadAcquisitions(true);
 }
 
