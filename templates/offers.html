@@ -53,6 +53,7 @@ a.item-link:hover { color: var(--accent); }
 .gap-pct.low { color: var(--green); }
 .gap-pct.mid { color: #facc15; }
 .gap-pct.high { color: #f87171; }
+.sku-cell { font-size: 12px; font-weight: 600; white-space: nowrap; }
 .expires { font-size: 12px; color: var(--muted); }
 .buyer { font-size: 12px; }
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
@@ -138,6 +139,7 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
           <th></th>
           <th></th>
           <th>Item</th>
+          <th>Lot SKU</th>
           <th class="num">Offer</th>
           <th class="num">List price</th>
           <th class="num">Gap</th>
@@ -145,7 +147,7 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
         </tr>
       </thead>
       <tbody id="best-offers-body">
-        <tr><td colspan="7" class="empty">Loading...</td></tr>
+        <tr><td colspan="8" class="empty">Loading...</td></tr>
       </tbody>
     </table>
     </div>
@@ -354,11 +356,12 @@ function openAccept(id) {
   acceptOffer = o;
   const qty = o.quantity || 1;
   document.getElementById('accept-title').textContent = `Accept ${money(o.offer_price)}${qty > 1 ? ` each × ${qty}` : ''}?`;
-  document.getElementById('accept-item').textContent = `${o.title || o.item_id}`;
+  document.getElementById('accept-item').textContent = `${o.title || o.item_id}${o.sku ? ` · ${o.sku}` : ''}`;
   document.getElementById('when-time').disabled = !scheduledAcceptTime(o);
   document.getElementById('accept-err').textContent = '';
   acceptBusy = false;
-  setWhen('now');
+  // Default to the timed accept; Now only when under 1 hour is left or eBay gave no expiration.
+  setWhen(scheduledAcceptTime(o) ? 'time' : 'now');
   document.getElementById('accept-modal').classList.add('open');
 }
 
@@ -435,7 +438,7 @@ function renderBestOffers(offers) {
   const label = document.getElementById('offers-count-label');
   label.textContent = offers.length ? `${offers.length} active offer${offers.length === 1 ? '' : 's'}` : 'No active offers right now';
   if (!offers.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty">No active Best Offers right now.</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty">No active Best Offers right now.</td></tr>';
     return;
   }
   body.innerHTML = offers.map(o => {
@@ -450,6 +453,7 @@ function renderBestOffers(offers) {
       <td>${o.gallery_url ? `<img class="thumb" src="${o.gallery_url}" loading="lazy">` : ''}</td>
       <td>${acceptCell(o)}</td>
       <td class="title-cell"><a class="item-link" href="https://www.ebay.com/itm/${o.item_id}" target="_blank">${escapeHtml(o.title || o.item_id)}</a></td>
+      <td class="sku-cell">${escapeHtml(o.sku || '—')}</td>
       <td class="num offer-price">${o.offer_price != null ? '$' + Number(o.offer_price).toFixed(2) : '—'}</td>
       <td class="num list-price">${o.listing_price != null ? '$' + Number(o.listing_price).toFixed(2) : '—'}</td>
       <td class="num">${gapHtml}</td>
@@ -466,7 +470,7 @@ async function loadBestOffers() {
     renderBestOffers(data.offers || []);
     renderAcceptResults(data.accept_results || []);
   } catch (e) {
-    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="7" class="empty">Failed to load offers.</td></tr>';
+    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="8" class="empty">Failed to load offers.</td></tr>';
   }
 }
 

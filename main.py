@@ -17925,7 +17925,7 @@ async def list_best_offers(request: Request):
         # Supabase .in_() is fine at this scale -- offer volume is small (~20/day),
         # unlike the listings table itself which needs real pagination.
         listing_rows = (supabase.table("ebay_listing_status")
-                         .select("item_id,title,price,gallery_url,sku")
+                         .select("item_id,title,price,gallery_url,sku,sku_override")
                          .eq("business_id", business_id).in_("item_id", item_ids).execute()).data or []
         listings_by_id = {r["item_id"]: r for r in listing_rows}
     for o in offers:
@@ -17934,7 +17934,7 @@ async def list_best_offers(request: Request):
         o["title"] = listing.get("title")
         o["listing_price"] = listing.get("price")
         o["gallery_url"] = listing.get("gallery_url")
-        o["sku"] = listing.get("sku")
+        o["sku"] = (listing.get("sku_override") or "").strip() or listing.get("sku")
     import datetime as _dt
     since = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=2)).isoformat()
     accepts = (supabase.table("ebay_offer_accepts")
