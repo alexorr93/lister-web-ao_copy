@@ -17132,7 +17132,10 @@ def _sync_one_item_best_offers(business_id: str, token: str, item_id: str) -> li
     if ack not in ("Success", "Warning"):
         errors = resp.get("Errors") or {}
         error_code = (errors.get("ErrorCode") if isinstance(errors, dict) else None)
-        raise EbayCallLimitError(item_id, errors) if error_code == "518" else Exception(f"item {item_id} Ack={ack}: {errors}")
+        # 20140 "Best Offers Not Found" is eBay's way of saying the item has no
+        # open offers -- a real empty result, not a failure.
+        if error_code != "20140":
+            raise EbayCallLimitError(item_id, errors) if error_code == "518" else Exception(f"item {item_id} Ack={ack}: {errors}")
     best_offer_array = resp.get("BestOfferArray") or {}
     offers = best_offer_array.get("BestOffer") or []
     if isinstance(offers, dict):
@@ -17794,6 +17797,11 @@ def _run_offer_accept(row: dict) -> dict:
     upd.update(attempts=attempts, updated_at=now.isoformat())
     supabase.table("ebay_offer_accepts").update(upd).eq("id", row["id"]).execute()
     print(f"offer_accept: offer {bid} item {item_id} ${row['offer_price']} -> {upd['status']} {upd.get('error') or ''}")
+    if upd["status"] == "accepted":
+        try:  # off the Offers page right away, whatever the refresh below does
+            supabase.table("ebay_best_offers").delete().eq("business_id", biz).eq("best_offer_id", bid).execute()
+        except Exception as e:
+            print(f"offer_accept: clearing {bid} failed: {e}")
     if token and upd["status"] in ("accepted", "failed"):
         try:
             _sync_one_item_best_offers(biz, token, item_id)
@@ -17951,6 +17959,9 @@ async def list_best_offers(request: Request):
         # Unknown type still shows the button; the live check before accepting decides.
         o["can_accept"] = t is None or t in _BUYER_OFFER_TYPES
     results = [a for a in accepts if a["status"] in ("accepted", "failed")]
+    # An accepted offer never shows as open, even if a sync re-adds it before eBay catches up.
+    done_ids = {a["best_offer_id"] for a in accepts if a["status"] == "accepted"}
+    offers = [o for o in offers if o["best_offer_id"] not in done_ids]
     return {"offers": offers, "count": len(offers), "accept_results": results}
 
 @app.post("/api/best-offers/sync-now")
