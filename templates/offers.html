@@ -360,7 +360,11 @@ function openAccept(id) {
   const input = document.getElementById('accept-time');
   input.min = toLocalInput(new Date(now + 60000));
   input.max = latest ? toLocalInput(new Date(latest)) : '';
-  const preset = latest ? Math.min(now + 3600000, latest) : now + 3600000;
+  // Opens on the next 2:00 AM (past midnight in Denver AND Pacific) so the ship-by clock starts the next day.
+  const twoAm = new Date(now);
+  twoAm.setHours(2, 0, 0, 0);
+  if (twoAm.getTime() <= now + 60000) twoAm.setDate(twoAm.getDate() + 1);
+  const preset = latest ? Math.min(twoAm.getTime(), latest) : twoAm.getTime();
   input.value = toLocalInput(new Date(preset));
   document.getElementById('accept-err').textContent = '';
   acceptBusy = false;
