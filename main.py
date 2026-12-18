@@ -17167,7 +17167,6 @@ def _sync_one_item_best_offers(business_id: str, token: str, item_id: str) -> li
             "offer_price": _safe_float(price),
             "quantity": _safe_int(off.get("Quantity")),
             "status": status, "expiration_time": off.get("ExpirationTime"),
-            "buyer_message": off.get("BuyerMessage"),
             "updated_at": now_iso,
         })
     if rows:
@@ -17410,7 +17409,6 @@ def _sync_ebay_best_offers_work(business_id: str) -> dict:
             "offer_price": _safe_float(price),
             "quantity": _safe_int(off.get("Quantity")),
             "status": off.get("Status"), "expiration_time": off.get("ExpirationTime"),
-            "buyer_message": off.get("BuyerMessage"),
             "updated_at": now_iso,
         })
     if rows:
@@ -17509,10 +17507,9 @@ def _record_offer_history(business_id: str, entries: list) -> dict:
             "offer_price": _safe_float(price), "quantity": _safe_int(off.get("Quantity")),
             "status": off.get("Status"), "status_source": "ebay",
             "expiration_time": off.get("ExpirationTime"),
-            "buyer_message": off.get("BuyerMessage"),
             "last_seen_at": now_iso,
-            # Everything about the buyer is dropped, username included (owner's rule, 12/17).
-            "raw": _json.loads(_json.dumps({k: v for k, v in off.items() if k != "Buyer"}, default=str)),
+            # Everything about the buyer is dropped, username and message included (owner's rule, 12/17).
+            "raw": _json.loads(_json.dumps({k: v for k, v in off.items() if k not in ("Buyer", "BuyerMessage")}, default=str)),
         })
     if not parsed:
         return {"new": 0, "updated": 0, "seen_ids": []}
