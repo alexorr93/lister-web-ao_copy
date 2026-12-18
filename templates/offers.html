@@ -88,7 +88,7 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
 .when-toggle { display: flex; background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; margin-bottom: 14px; }
 .when-toggle button { flex: 1; padding: 11px 0; border: none; border-radius: 7px; background: transparent; color: #94a3b8; font-size: 14px; font-weight: 700; font-family: inherit; cursor: pointer; }
 .when-toggle button.on { background: var(--accent); color: #fff; }
-.when-time { width: 100%; background: #0f172a; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 16px; padding: 11px; font-family: inherit; color-scheme: dark; margin-bottom: 8px; }
+.when-toggle button:disabled { opacity: .4; cursor: default; }
 .accept-note { font-size: 12px; color: #94a3b8; margin-bottom: 14px; }
 .accept-err { font-size: 13px; color: #f87171; margin-bottom: 12px; }
 .accept-err:empty { display: none; }
@@ -196,9 +196,8 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
     <div class="accept-item" id="accept-item"></div>
     <div class="when-toggle">
       <button id="when-now" onclick="setWhen('now')">Now</button>
-      <button id="when-time" onclick="setWhen('time')">Time</button>
+      <button id="when-time" onclick="setWhen('time')">1 hr before expires</button>
     </div>
-    <input type="datetime-local" class="when-time" id="accept-time" aria-label="Accept at" autocomplete="off" oninput="updateAcceptButton()">
     <div class="accept-note" id="accept-note"></div>
     <div class="accept-err" id="accept-err"></div>
     <div class="accept-actions">
@@ -326,17 +325,19 @@ function render() {
   `).join('');
 }
 
-// --- Accept an offer: now, or at a picked time ---
+// --- Accept an offer: now, or 1 hour before it expires ---
 const money = n => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const shortTime = iso => new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 let bestOffersById = {};
 let acceptOffer = null;
 let acceptWhen = 'now';
 let acceptBusy = false;
-const ACCEPT_LEAD_MS = 120000;  // must match _ACCEPT_MIN_LEAD_SEC
+const ACCEPT_BEFORE_EXPIRY_MS = 3600000;
 
-function toLocalInput(d) {
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+// 1 hour before the offer expires, or null if that has passed or eBay gave no expiration.
+function scheduledAcceptTime(o) {
+  const t = o && o.expiration_time ? new Date(o.expiration_time).getTime() - ACCEPT_BEFORE_EXPIRY_MS : NaN;
+  return t > Date.now() ? new Date(t) : null;
 }
 
 function acceptCell(o) {
@@ -354,17 +355,7 @@ function openAccept(id) {
   const qty = o.quantity || 1;
   document.getElementById('accept-title').textContent = `Accept ${money(o.offer_price)}${qty > 1 ? ` each × ${qty}` : ''}?`;
   document.getElementById('accept-item').textContent = `${o.title || o.item_id}`;
-  const now = Date.now();
-  const latest = o.expiration_time ? new Date(o.expiration_time).getTime() - ACCEPT_LEAD_MS : null;
-  const input = document.getElementById('accept-time');
-  input.min = toLocalInput(new Date(now + 60000));
-  input.max = latest ? toLocalInput(new Date(latest)) : '';
-  // Opens on the next 2:00 AM (past midnight in Denver AND Pacific) so the ship-by clock starts the next day.
-  const twoAm = new Date(now);
-  twoAm.setHours(2, 0, 0, 0);
-  if (twoAm.getTime() <= now + 60000) twoAm.setDate(twoAm.getDate() + 1);
-  const preset = latest ? Math.min(twoAm.getTime(), latest) : twoAm.getTime();
-  input.value = toLocalInput(new Date(preset));
+  document.getElementById('when-time').disabled = !scheduledAcceptTime(o);
   document.getElementById('accept-err').textContent = '';
   acceptBusy = false;
   setWhen('now');
@@ -381,17 +372,17 @@ function setWhen(w) {
   acceptWhen = w;
   document.getElementById('when-now').classList.toggle('on', w === 'now');
   document.getElementById('when-time').classList.toggle('on', w === 'time');
-  document.getElementById('accept-time').style.display = w === 'time' ? 'block' : 'none';
   const exp = acceptOffer && acceptOffer.expiration_time ? ` Offer expires ${shortTime(acceptOffer.expiration_time)}.` : '';
-  document.getElementById('accept-note').textContent = (w === 'now' ? 'Sells it right away. Can’t be undone.' : 'You can cancel any time before then.') + exp;
+  const at = scheduledAcceptTime(acceptOffer);
+  document.getElementById('accept-note').textContent = (w === 'now' ? 'Sells it right away. Can’t be undone.' : at ? `Accepts ${shortTime(at)}. You can cancel any time before then.` : '')
+    + exp + (w === 'now' && !at ? (exp ? ' Less than 1 hour left, so it can only be accepted now.' : ' eBay gave no expiration time, so it can only be accepted now.') : '');
   document.getElementById('accept-err').textContent = '';
   updateAcceptButton();
 }
 
 function updateAcceptButton() {
   const btn = document.getElementById('accept-go');
-  const v = document.getElementById('accept-time').value;
-  btn.disabled = acceptBusy || (acceptWhen === 'time' && !v);
+  btn.disabled = acceptBusy || (acceptWhen === 'time' && !scheduledAcceptTime(acceptOffer));
   btn.textContent = acceptBusy ? 'Working…' : acceptWhen === 'now' ? 'Accept now' : 'Schedule accept';
 }
 
@@ -401,11 +392,8 @@ async function submitAccept() {
   err.textContent = '';
   const payload = { offer_price: Number(acceptOffer.offer_price), quantity: acceptOffer.quantity || 1 };
   if (acceptWhen === 'time') {
-    const d = new Date(document.getElementById('accept-time').value);
-    if (isNaN(d) || d.getTime() <= Date.now()) { err.textContent = 'Pick a time in the future.'; return; }
-    if (acceptOffer.expiration_time && d.getTime() > new Date(acceptOffer.expiration_time).getTime() - ACCEPT_LEAD_MS) {
-      err.textContent = `The offer expires ${shortTime(acceptOffer.expiration_time)}. Pick an earlier time.`; return;
-    }
+    const d = scheduledAcceptTime(acceptOffer);
+    if (!d) { err.textContent = 'Less than 1 hour left on this offer. Use Now instead.'; return; }
     payload.accept_at = d.toISOString();
   }
   acceptBusy = true; updateAcceptButton();
