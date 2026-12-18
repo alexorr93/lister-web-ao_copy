@@ -1810,6 +1810,7 @@ async def start_background_jobs():
     asyncio.create_task(inventory_value_sync_worker())
     asyncio.create_task(ebay_best_offers_sync_worker())
     asyncio.create_task(offer_history_worker())
+    asyncio.create_task(buyer_feedback_worker())
     asyncio.create_task(offer_accept_worker())  # 12/17: runs only accepts the owner scheduled on the Offers page
     asyncio.create_task(listed_daily_snapshot_worker())
     asyncio.create_task(ebay_notification_subscribe_worker())
@@ -17698,6 +17699,81 @@ async def ebay_best_offers_sync_worker():
         await asyncio.sleep(600)  # 10 min
 
 # ---------------------------------------------------------------------------
+# BUYER FEEDBACK COUNT (12/17): how many negatives an offering buyer left for
+# sellers in the last year, from GetFeedback's own summary field
+# (BuyerRoleMetrics.NegativeFeedbackLeftCount). Kept narrow on purpose:
+# only buyers with an OPEN offer, summary only (no DetailLevel, so no
+# comments), memory only (never written to the DB), dropped once the offer closes.
+# ---------------------------------------------------------------------------
+_buyer_feedback = {}                  # (business_id, buyer) -> {"at": epoch, "neg": int|None, "total": int|None}
+_BUYER_FEEDBACK_TTL_SEC = 6 * 3600
+_BUYER_FEEDBACK_RETRY_SEC = 1800      # eBay gave no count / call failed
+
+def _ebay_buyer_feedback_left(token: str, buyer: str) -> dict:
+    import requests as _req
+    import xml.etree.ElementTree as ET
+    from xml.sax.saxutils import escape as _xesc
+    xml_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<GetFeedbackRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+        f'<RequesterCredentials><eBayAuthToken>{token}</eBayAuthToken></RequesterCredentials>'
+        f'<UserID>{_xesc(buyer)}</UserID>'
+        '</GetFeedbackRequest>'
+    )
+    headers = {
+        "X-EBAY-API-COMPATIBILITY-LEVEL": "1193",
+        "X-EBAY-API-CALL-NAME": "GetFeedback",
+        "X-EBAY-API-SITEID": "0",
+        "Content-Type": "text/xml",
+    }
+    r = _req.post("https://api.ebay.com/ws/api.dll", headers=headers, data=xml_body.encode("utf-8"), timeout=30)
+    resp = _ebay_xml_to_dict(ET.fromstring(r.content))
+    if resp.get("Ack") not in ("Success", "Warning"):
+        raise Exception(f"GetFeedback Ack={resp.get('Ack')}: {resp.get('Errors')}")
+    m = (resp.get("FeedbackSummary") or {}).get("BuyerRoleMetrics")
+    if not isinstance(m, dict):
+        return {"neg": None, "total": None}
+    neg, neu, pos = (_safe_int(m.get(f"{k}FeedbackLeftCount")) for k in ("Negative", "Neutral", "Positive"))
+    if neg is None:
+        return {"neg": None, "total": None}
+    return {"neg": neg, "total": neg + (neu or 0) + (pos or 0)}
+
+def _refresh_buyer_feedback() -> None:
+    import time as _t
+    rows = (supabase.table("ebay_best_offers").select("business_id,buyer_user_id")
+            .not_.in_("status", list(_CLOSED_OFFER_STATUSES)).execute()).data or []
+    want = {(str(r["business_id"]), r["buyer_user_id"]) for r in rows if r.get("buyer_user_id")}
+    for k in [k for k in _buyer_feedback if k not in want]:
+        _buyer_feedback.pop(k, None)
+    now = _t.time()
+    tokens, got = {}, []
+    for biz, buyer in want:
+        c = _buyer_feedback.get((biz, buyer))
+        if c and now - c["at"] < (_BUYER_FEEDBACK_TTL_SEC if c["neg"] is not None else _BUYER_FEEDBACK_RETRY_SEC):
+            continue
+        try:
+            if biz not in tokens:
+                tokens[biz] = get_ebay_access_token(biz)
+            res = _ebay_buyer_feedback_left(tokens[biz], buyer)
+        except Exception as e:
+            print(f"buyer_feedback: lookup failed: {str(e)[:300]}")
+            res = {"neg": None, "total": None}
+        _buyer_feedback[(biz, buyer)] = {"at": now, **res}
+        got.append((res["neg"], res["total"]))
+    if got:
+        print(f"buyer_feedback: checked {len(got)} buyer(s), (negatives, total left) = {got}")
+
+async def buyer_feedback_worker():
+    import asyncio
+    await asyncio.sleep(15)
+    while True:
+        try:
+            await asyncio.to_thread(_refresh_buyer_feedback)
+        except Exception as e:
+            print(f"buyer_feedback_worker error: {e}")
+        await asyncio.sleep(60)
+
+# ---------------------------------------------------------------------------
 # ACCEPT OFFER -- now, or at a time the owner picks (12/17)
 # Owner-only (the editor allow-list does not include these routes). Nothing
 # here decides anything on its own: a row only exists because the owner
@@ -17957,6 +18033,8 @@ async def list_best_offers(request: Request):
         t = type_by_id.get(o["best_offer_id"])
         # Unknown type still shows the button; the live check before accepting decides.
         o["can_accept"] = t is None or t in _BUYER_OFFER_TYPES
+        fb = _buyer_feedback.get((str(business_id), o.get("buyer_user_id"))) or {}
+        o["buyer_neg_left"], o["buyer_total_left"] = fb.get("neg"), fb.get("total")
     results = [a for a in accepts if a["status"] in ("accepted", "failed")]
     return {"offers": offers, "count": len(offers), "accept_results": results}
 
