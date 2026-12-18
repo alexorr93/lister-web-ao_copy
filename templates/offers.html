@@ -55,9 +55,6 @@ a.item-link:hover { color: var(--accent); }
 .gap-pct.high { color: #f87171; }
 .expires { font-size: 12px; color: var(--muted); }
 .buyer { font-size: 12px; }
-.neg-left { font-size: 11px; color: var(--muted); white-space: nowrap; }
-.neg-left.bad { color: #f87171; font-weight: 700; }
-.fb-link { text-decoration: none; font-size: 15px; padding: 6px; }
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover { color: var(--text); }
 th.sortable .arrow { display: inline-block; margin-left: 3px; opacity: .5; font-size: 10px; }
@@ -141,7 +138,6 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
           <th></th>
           <th></th>
           <th>Item</th>
-          <th>Buyer</th>
           <th class="num">Offer</th>
           <th class="num">List price</th>
           <th class="num">Gap</th>
@@ -149,7 +145,7 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
         </tr>
       </thead>
       <tbody id="best-offers-body">
-        <tr><td colspan="8" class="empty">Loading...</td></tr>
+        <tr><td colspan="7" class="empty">Loading...</td></tr>
       </tbody>
     </table>
     </div>
@@ -357,7 +353,7 @@ function openAccept(id) {
   acceptOffer = o;
   const qty = o.quantity || 1;
   document.getElementById('accept-title').textContent = `Accept ${money(o.offer_price)}${qty > 1 ? ` each × ${qty}` : ''}?`;
-  document.getElementById('accept-item').textContent = `${o.title || o.item_id} — from ${o.buyer_user_id || 'buyer'}`;
+  document.getElementById('accept-item').textContent = `${o.title || o.item_id}`;
   const now = Date.now();
   const latest = o.expiration_time ? new Date(o.expiration_time).getTime() - ACCEPT_LEAD_MS : null;
   const input = document.getElementById('accept-time');
@@ -445,27 +441,13 @@ function renderAcceptResults(results) {
     : `<div class="accept-result failed">❌ Not accepted: ${money(a.offer_price)} on ${escapeHtml(a.title || a.item_id)}. ${escapeHtml(a.error || '')} · ${shortTime(a.finished_at)}</div>`).join('');
 }
 
-// Summary count only, from eBay. All zeros can mean eBay gave us nothing, so show nothing then.
-function negLeft(o) {
-  if (o.buyer_neg_left == null || !o.buyer_total_left) return '';
-  return `<div class="neg-left${o.buyer_neg_left > 0 ? ' bad' : ''}">${o.buyer_neg_left} neg of ${o.buyer_total_left} left (1 yr)</div>`;
-}
-
-// Opens eBay's own "Left for others" page. The comments stay on eBay: its API rules
-// don't allow an app to show another user's detailed feedback.
-function feedbackLink(user) {
-  if (!user) return '';
-  const url = `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(user)}?filter=feedback_page%3ALEFT_FOR_OTHERS&sort=TIME`;
-  return ` <a class="fb-link" href="${url}" target="_blank" rel="noopener noreferrer" title="Feedback this buyer left for others" aria-label="Feedback this buyer left for others">💬</a>`;
-}
-
 function renderBestOffers(offers) {
   bestOffersById = Object.fromEntries(offers.map(o => [o.best_offer_id, o]));
   const body = document.getElementById('best-offers-body');
   const label = document.getElementById('offers-count-label');
   label.textContent = offers.length ? `${offers.length} active offer${offers.length === 1 ? '' : 's'}` : 'No active offers right now';
   if (!offers.length) {
-    body.innerHTML = '<tr><td colspan="8" class="empty">No active Best Offers right now.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="empty">No active Best Offers right now.</td></tr>';
     return;
   }
   body.innerHTML = offers.map(o => {
@@ -480,7 +462,6 @@ function renderBestOffers(offers) {
       <td>${o.gallery_url ? `<img class="thumb" src="${o.gallery_url}" loading="lazy">` : ''}</td>
       <td>${acceptCell(o)}</td>
       <td class="title-cell"><a class="item-link" href="https://www.ebay.com/itm/${o.item_id}" target="_blank">${escapeHtml(o.title || o.item_id)}</a></td>
-      <td class="buyer">${escapeHtml(o.buyer_user_id || '—')}${feedbackLink(o.buyer_user_id)}${negLeft(o)}</td>
       <td class="num offer-price">${o.offer_price != null ? '$' + Number(o.offer_price).toFixed(2) : '—'}</td>
       <td class="num list-price">${o.listing_price != null ? '$' + Number(o.listing_price).toFixed(2) : '—'}</td>
       <td class="num">${gapHtml}</td>
@@ -497,7 +478,7 @@ async function loadBestOffers() {
     renderBestOffers(data.offers || []);
     renderAcceptResults(data.accept_results || []);
   } catch (e) {
-    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="8" class="empty">Failed to load offers.</td></tr>';
+    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="7" class="empty">Failed to load offers.</td></tr>';
   }
 }
 

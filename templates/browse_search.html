@@ -350,7 +350,7 @@ async function viewItemDetail(itemId) {
         <button onclick="this.closest('#detail-modal').remove()" style="position:absolute;top:0.5rem;right:0.75rem;background:none;border:none;color:#fff;font-size:1.5rem;cursor:pointer;">✕</button>
         <h3 style="color:#fff;margin-top:0;">${d.title || ''}</h3>
         <p style="color:#aaa;">$${d.price || '?'} · ${d.condition || ''} · ${(d.buying_options || []).join(' + ')}</p>
-        <p style="color:#aaa;">Seller: ${d.seller || '?'} · Bids: ${d.bid_count ?? '-'}</p>
+        <p style="color:#aaa;">Bids: ${d.bid_count ?? '-'}</p>
         <div style="margin:0.75rem 0;">
           <button id="eval-btn" class="btn btn-small" onclick="runEval('${itemId}')" style="background:#e67e22;border:none;color:#fff;padding:0.4rem 1rem;border-radius:4px;cursor:pointer;">⚡ GPT Evaluate</button>
           <span id="eval-status" style="color:#aaa;margin-left:0.5rem;font-size:0.85rem;"></span>
