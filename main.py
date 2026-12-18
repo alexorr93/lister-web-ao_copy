@@ -1810,6 +1810,7 @@ async def start_background_jobs():
     asyncio.create_task(inventory_value_sync_worker())
     asyncio.create_task(ebay_best_offers_sync_worker())
     asyncio.create_task(offer_history_worker())
+    asyncio.create_task(offer_accept_worker())  # 12/17: runs only accepts the owner scheduled on the Offers page
     asyncio.create_task(listed_daily_snapshot_worker())
     asyncio.create_task(ebay_notification_subscribe_worker())
     asyncio.create_task(ebay_analytics_sync_worker())
@@ -17696,13 +17697,219 @@ async def ebay_best_offers_sync_worker():
             print(f"ebay_best_offers_sync_worker error: {e}")
         await asyncio.sleep(600)  # 10 min
 
+# ---------------------------------------------------------------------------
+# ACCEPT OFFER -- now, or at a time the owner picks (12/17)
+# Owner-only (the editor allow-list does not include these routes). Nothing
+# here decides anything on its own: a row only exists because the owner
+# pressed Accept on that exact offer. Right before accepting, the offer is
+# re-read live from eBay and must still be open, still be the BUYER's offer,
+# and still have the same price and quantity he approved -- otherwise it is
+# marked failed and nothing is accepted.
+# ---------------------------------------------------------------------------
+_BUYER_OFFER_TYPES = {"BuyerBestOffer", "BuyerCounterOffer"}
+_ACCEPT_MIN_LEAD_SEC = 120      # scheduled time must be this long before the offer expires
+_ACCEPT_STALE_SEC = 180         # 'processing' older than this = app restarted mid-accept
+_ACCEPT_MAX_ATTEMPTS = 10
+
+class OfferAcceptRefused(Exception):
+    """eBay or the live check said no. Never retried."""
+
+def _parse_utc(s):
+    import datetime as _dt
+    d = _dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)
+
+def _offer_price_value(off: dict):
+    p = off.get("Price")
+    return _safe_float(p.get("value") if isinstance(p, dict) else p)
+
+def _ebay_accept_best_offer(token: str, item_id: str, best_offer_id: str) -> None:
+    """Trading API RespondToBestOffer, Action=Accept. This is a real sale."""
+    import requests as _req
+    import xml.etree.ElementTree as ET
+    from xml.sax.saxutils import escape as _xesc
+    xml_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<RespondToBestOfferRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+        f'<RequesterCredentials><eBayAuthToken>{token}</eBayAuthToken></RequesterCredentials>'
+        f'<ItemID>{_xesc(str(item_id))}</ItemID>'
+        f'<BestOfferID>{_xesc(str(best_offer_id))}</BestOfferID>'
+        '<Action>Accept</Action>'
+        '</RespondToBestOfferRequest>'
+    )
+    headers = {
+        "X-EBAY-API-COMPATIBILITY-LEVEL": "1193",
+        "X-EBAY-API-CALL-NAME": "RespondToBestOffer",
+        "X-EBAY-API-SITEID": "0",
+        "Content-Type": "text/xml",
+    }
+    r = _req.post("https://api.ebay.com/ws/api.dll", headers=headers, data=xml_body.encode("utf-8"), timeout=30)
+    resp = _ebay_xml_to_dict(ET.fromstring(r.content))
+    errors = resp.get("Errors") or {}
+    if isinstance(errors, list):
+        errors = next((e for e in errors if e.get("SeverityCode") == "Error"), errors[0])
+    if resp.get("Ack") not in ("Success", "Warning"):
+        if errors.get("ErrorCode") == "518":
+            raise EbayCallLimitError(item_id, errors)
+        raise OfferAcceptRefused(errors.get("LongMessage") or errors.get("ShortMessage") or "eBay refused the accept")
+    result = (resp.get("RespondToBestOffer") or {}).get("BestOffer") or {}
+    if isinstance(result, list):
+        result = result[0]
+    if result.get("CallStatus") not in (None, "Success"):
+        raise OfferAcceptRefused(f"eBay refused the accept ({result.get('CallStatus')})")
+
+def _live_offer(token: str, item_id: str, best_offer_id: str):
+    for e in _ebay_get_best_offers_all_status(token, item_id):
+        if str(e["offer"].get("BestOfferID")) == str(best_offer_id):
+            return e["offer"]
+    return None
+
+def _run_offer_accept(row: dict) -> dict:
+    """row must already be claimed (status='processing'). Returns the final row fields."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    biz, bid, item_id = row["business_id"], row["best_offer_id"], row["item_id"]
+    attempts = (row.get("attempts") or 0) + 1
+    token = None
+    try:
+        token = get_ebay_access_token(biz)
+        off = _live_offer(token, item_id, bid)
+        if not off:
+            raise OfferAcceptRefused("Offer is no longer on eBay")
+        if off.get("Status") != "Accepted":   # already accepted = done (e.g. restart mid-accept)
+            if off.get("Status") in _OFFER_TERMINAL_STATUSES:
+                raise OfferAcceptRefused(f"Offer is already closed ({off.get('Status')})")
+            if off.get("BestOfferCodeType") not in _BUYER_OFFER_TYPES:
+                raise OfferAcceptRefused("This is your own counter, the buyer has to answer it")
+            live_price, live_qty = _offer_price_value(off), _safe_int(off.get("Quantity")) or 1
+            if live_price is None or abs(live_price - float(row["offer_price"])) > 0.005:
+                raise OfferAcceptRefused(f"Offer price changed on eBay (now {live_price})")
+            if live_qty != (row.get("quantity") or 1):
+                raise OfferAcceptRefused(f"Offer quantity changed on eBay (now {live_qty})")
+            _ebay_accept_best_offer(token, item_id, bid)
+        upd = {"status": "accepted", "error": None, "finished_at": now.isoformat()}
+    except OfferAcceptRefused as e:
+        upd = {"status": "failed", "error": str(e)[:500], "finished_at": now.isoformat()}
+    except Exception as e:
+        # Network / call limit / eBay hiccup: outcome unknown. Try again in a
+        # minute -- the live check above sees 'Accepted' if it did go through.
+        retry_at = now + _dt.timedelta(seconds=60)
+        exp = _parse_utc(row["expiration_time"]) if row.get("expiration_time") else None
+        if attempts >= _ACCEPT_MAX_ATTEMPTS or (exp and retry_at >= exp):
+            upd = {"status": "failed", "error": f"Could not confirm with eBay, check the eBay app: {e}"[:500], "finished_at": now.isoformat()}
+        else:
+            upd = {"status": "scheduled", "accept_at": retry_at.isoformat(), "error": f"Retrying: {e}"[:500]}
+    upd.update(attempts=attempts, updated_at=now.isoformat())
+    supabase.table("ebay_offer_accepts").update(upd).eq("id", row["id"]).execute()
+    print(f"offer_accept: offer {bid} item {item_id} ${row['offer_price']} -> {upd['status']} {upd.get('error') or ''}")
+    if token and upd["status"] in ("accepted", "failed"):
+        try:
+            _sync_one_item_best_offers(biz, token, item_id)
+            _record_offer_history(biz, _ebay_get_best_offers_all_status(token, item_id))
+        except Exception as e:
+            print(f"offer_accept: refresh after {bid} failed: {e}")
+    return upd
+
+def _claim_due_offer_accepts() -> list:
+    """Atomic claim (UPDATE ... WHERE status=...), safe with more than one app instance."""
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    stale = (now - _dt.timedelta(seconds=_ACCEPT_STALE_SEC)).isoformat()
+    claim = {"status": "processing", "updated_at": now.isoformat()}
+    t = lambda: supabase.table("ebay_offer_accepts").update(claim)
+    due = t().eq("status", "scheduled").lte("accept_at", now.isoformat()).execute().data or []
+    due += t().eq("status", "processing").lt("updated_at", stale).execute().data or []
+    return due
+
+async def offer_accept_worker():
+    import asyncio
+    await asyncio.sleep(20)
+    while True:
+        try:
+            for row in await asyncio.to_thread(_claim_due_offer_accepts):
+                try:
+                    await asyncio.to_thread(_run_offer_accept, row)
+                except Exception as e:
+                    print(f"offer_accept_worker: row {row.get('id')} failed: {e}")
+        except Exception as e:
+            print(f"offer_accept_worker error: {e}")
+        await asyncio.sleep(20)
+
+class OfferAcceptBody(BaseModel):
+    offer_price: float            # what he saw when he pressed Accept
+    quantity: int = 1
+    accept_at: str | None = None  # ISO time with zone; None = now
+
+@app.post("/api/best-offers/{best_offer_id}/accept")
+async def accept_best_offer(best_offer_id: str, body: OfferAcceptBody, request: Request):
+    import asyncio, datetime as _dt
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    found = (supabase.table("ebay_best_offers").select("*").eq("business_id", business_id)
+             .eq("best_offer_id", best_offer_id).limit(1).execute()).data
+    if not found:
+        raise HTTPException(404, "That offer is no longer open")
+    o = found[0]
+    if abs(float(o["offer_price"]) - body.offer_price) > 0.005 or (o.get("quantity") or 1) != body.quantity:
+        raise HTTPException(409, "That offer just changed. Check the new price and try again.")
+    now = _dt.datetime.now(_dt.timezone.utc)
+    exp = _parse_utc(o["expiration_time"]) if o.get("expiration_time") else None
+    if exp and exp <= now:
+        raise HTTPException(400, "That offer has expired")
+    when = now
+    if body.accept_at:
+        try:
+            when = _dt.datetime.fromisoformat(body.accept_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(400, "Bad time")
+        if when.tzinfo is None:
+            raise HTTPException(400, "Bad time (no time zone)")
+        if when <= now:
+            raise HTTPException(400, "Pick a time in the future")
+        if exp and when > exp - _dt.timedelta(seconds=_ACCEPT_MIN_LEAD_SEC):
+            raise HTTPException(400, "The offer expires before then. Pick an earlier time.")
+    title = (supabase.table("ebay_listing_status").select("title").eq("business_id", business_id)
+             .eq("item_id", o["item_id"]).limit(1).execute()).data
+    row = {
+        "business_id": business_id, "best_offer_id": best_offer_id, "item_id": o["item_id"],
+        "title": title[0]["title"] if title else None, "buyer_user_id": o.get("buyer_user_id"),
+        "offer_price": o["offer_price"], "quantity": o.get("quantity") or 1,
+        "expiration_time": o.get("expiration_time"), "accept_at": when.isoformat(),
+        "status": "scheduled" if body.accept_at else "processing", "updated_at": now.isoformat(),
+    }
+    try:
+        saved = supabase.table("ebay_offer_accepts").insert(row).execute().data[0]
+    except Exception as e:
+        if "23505" in str(e) or "duplicate" in str(e).lower():
+            raise HTTPException(409, "This offer is already set to be accepted")
+        raise
+    if body.accept_at:
+        return {"status": "scheduled", "accept_at": saved["accept_at"]}
+    res = await asyncio.to_thread(_run_offer_accept, saved)
+    return {"status": res["status"], "error": res.get("error")}
+
+@app.post("/api/best-offers/{best_offer_id}/cancel-accept")
+async def cancel_accept_best_offer(best_offer_id: str, request: Request):
+    import datetime as _dt
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    done = (supabase.table("ebay_offer_accepts")
+            .update({"status": "cancelled", "finished_at": now_iso, "updated_at": now_iso})
+            .eq("business_id", business_id).eq("best_offer_id", best_offer_id)
+            .eq("status", "scheduled").execute()).data
+    if not done:
+        raise HTTPException(409, "Too late to cancel, it already ran")
+    return {"status": "cancelled"}
+
 @app.get("/api/best-offers")
 async def list_best_offers(request: Request):
     """Backs the top section of the Offers page: currently-open incoming
     Best Offers, joined against ebay_listing_status for title/price/photo so
-    the page doesn't need a second round trip. Read-only for now -- accepting,
-    declining, or countering an offer is a separate build (real eBay actions,
-    wants its own confirmation step rather than being bolted on here)."""
+    the page doesn't need a second round trip. Also carries whose turn it is
+    (offer_type), any scheduled accept, and accept results from the last 2 days."""
     business_id = require_auth(request)
     if not business_id:
         raise HTTPException(401, "Unauthorized")
@@ -17730,7 +17937,28 @@ async def list_best_offers(request: Request):
         o["listing_price"] = listing.get("price")
         o["gallery_url"] = listing.get("gallery_url")
         o["sku"] = listing.get("sku")
-    return {"offers": offers, "count": len(offers)}
+    import datetime as _dt
+    since = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=2)).isoformat()
+    accepts = (supabase.table("ebay_offer_accepts")
+               .select("best_offer_id,item_id,title,offer_price,quantity,accept_at,status,error,finished_at")
+               .eq("business_id", business_id).gte("updated_at", since)
+               .order("updated_at", desc=True).limit(200).execute()).data or []
+    pending = (supabase.table("ebay_offer_accepts").select("best_offer_id,accept_at,status,error")
+               .eq("business_id", business_id).in_("status", ["scheduled", "processing"]).execute()).data or []
+    pending_by_id = {a["best_offer_id"]: a for a in pending}
+    type_by_id = {}
+    offer_ids = [o["best_offer_id"] for o in offers]
+    if offer_ids:
+        for h in (supabase.table("ebay_offer_history").select("best_offer_id,offer_type")
+                  .eq("business_id", business_id).in_("best_offer_id", offer_ids).execute()).data or []:
+            type_by_id[h["best_offer_id"]] = h.get("offer_type")
+    for o in offers:
+        o["pending_accept"] = pending_by_id.get(o["best_offer_id"])
+        t = type_by_id.get(o["best_offer_id"])
+        # Unknown type still shows the button; the live check before accepting decides.
+        o["can_accept"] = t is None or t in _BUYER_OFFER_TYPES
+    results = [a for a in accepts if a["status"] in ("accepted", "failed")]
+    return {"offers": offers, "count": len(offers), "accept_results": results}
 
 @app.post("/api/best-offers/sync-now")
 async def best_offers_sync_now(request: Request):

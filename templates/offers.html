@@ -72,6 +72,29 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
 .price-slider-track { position: absolute; top: 9px; left: 0; width: 100%; height: 4px; border-radius: 2px; background: var(--border); }
 .price-slider-fill { position: absolute; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
 .price-cap-note { font-size: 11px; color: var(--muted); }
+.offers-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.accept-btn { padding: 9px 16px; background: #16a34a; border: none; border-radius: 8px; color: #fff; font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; white-space: nowrap; }
+.accept-btn:disabled { opacity: .5; cursor: default; }
+.accept-wait { font-size: 12px; color: var(--muted); }
+.accept-sched { font-size: 12px; color: #facc15; font-weight: 600; white-space: nowrap; }
+.link-btn { background: none; border: none; color: #f87171; font-size: 12px; font-family: inherit; cursor: pointer; padding: 6px 0; text-decoration: underline; }
+.accept-result { font-size: 13px; padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; background: var(--card); border-left: 3px solid var(--green); }
+.accept-result.failed { border-left-color: #f87171; }
+.accept-modal { position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 200; display: none; align-items: center; justify-content: center; padding: 16px; }
+.accept-modal.open { display: flex; }
+.accept-box { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; width: 100%; max-width: 400px; }
+.accept-box h3 { font-size: 17px; margin-bottom: 6px; }
+.accept-item { font-size: 13px; color: #94a3b8; margin-bottom: 14px; line-height: 1.4; }
+.when-toggle { display: flex; background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; margin-bottom: 14px; }
+.when-toggle button { flex: 1; padding: 11px 0; border: none; border-radius: 7px; background: transparent; color: #94a3b8; font-size: 14px; font-weight: 700; font-family: inherit; cursor: pointer; }
+.when-toggle button.on { background: var(--accent); color: #fff; }
+.when-time { width: 100%; background: #0f172a; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 16px; padding: 11px; font-family: inherit; color-scheme: dark; margin-bottom: 8px; }
+.accept-note { font-size: 12px; color: #94a3b8; margin-bottom: 14px; }
+.accept-err { font-size: 13px; color: #f87171; margin-bottom: 12px; }
+.accept-err:empty { display: none; }
+.accept-actions { display: flex; gap: 10px; }
+.accept-actions button { flex: 1; padding: 12px 0; font-size: 14px; }
+.accept-cancel { background: transparent; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-weight: 600; font-family: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -107,9 +130,12 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
       <button class="refresh-btn" id="fullscan-btn" onclick="startFullScan()">🔍 Full scan (check every listing directly)</button>
     </div>
     <div class="section-sub" id="scan-progress-label"></div>
+    <div id="accept-results"></div>
+    <div class="offers-scroll">
     <table>
       <thead>
         <tr>
+          <th></th>
           <th></th>
           <th>Item</th>
           <th>Buyer</th>
@@ -120,9 +146,10 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
         </tr>
       </thead>
       <tbody id="best-offers-body">
-        <tr><td colspan="7" class="empty">Loading...</td></tr>
+        <tr><td colspan="8" class="empty">Loading...</td></tr>
       </tbody>
     </table>
+    </div>
   </div>
 
   <div class="section">
@@ -161,6 +188,24 @@ th.sortable.active .arrow { opacity: 1; color: var(--accent); }
         <tr><td colspan="8" class="empty">Loading...</td></tr>
       </tbody>
     </table>
+  </div>
+</div>
+
+<div class="accept-modal" id="accept-modal" onclick="if (event.target === this) closeAccept()">
+  <div class="accept-box" role="dialog" aria-modal="true" aria-labelledby="accept-title">
+    <h3 id="accept-title"></h3>
+    <div class="accept-item" id="accept-item"></div>
+    <div class="when-toggle">
+      <button id="when-now" onclick="setWhen('now')">Now</button>
+      <button id="when-time" onclick="setWhen('time')">Time</button>
+    </div>
+    <input type="datetime-local" class="when-time" id="accept-time" aria-label="Accept at" autocomplete="off" oninput="updateAcceptButton()">
+    <div class="accept-note" id="accept-note"></div>
+    <div class="accept-err" id="accept-err"></div>
+    <div class="accept-actions">
+      <button class="accept-cancel" onclick="closeAccept()">Back</button>
+      <button class="accept-btn" id="accept-go" onclick="submitAccept()"></button>
+    </div>
   </div>
 </div>
 
@@ -282,12 +327,124 @@ function render() {
   `).join('');
 }
 
+// --- Accept an offer: now, or at a picked time ---
+const money = n => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const shortTime = iso => new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+let bestOffersById = {};
+let acceptOffer = null;
+let acceptWhen = 'now';
+let acceptBusy = false;
+const ACCEPT_LEAD_MS = 120000;  // must match _ACCEPT_MIN_LEAD_SEC
+
+function toLocalInput(d) {
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function acceptCell(o) {
+  const p = o.pending_accept;
+  if (p && p.status === 'processing') return '<span class="accept-sched">Accepting…</span>';
+  if (p) return `<div class="accept-sched">⏰ ${shortTime(p.accept_at)}</div><button class="link-btn" onclick="cancelAccept('${o.best_offer_id}', this)">Cancel</button>`;
+  if (!o.can_accept) return '<span class="accept-wait">Waiting on buyer</span>';
+  return `<button class="accept-btn" onclick="openAccept('${o.best_offer_id}')">Accept</button>`;
+}
+
+function openAccept(id) {
+  const o = bestOffersById[id];
+  if (!o) return;
+  acceptOffer = o;
+  const qty = o.quantity || 1;
+  document.getElementById('accept-title').textContent = `Accept ${money(o.offer_price)}${qty > 1 ? ` each × ${qty}` : ''}?`;
+  document.getElementById('accept-item').textContent = `${o.title || o.item_id} — from ${o.buyer_user_id || 'buyer'}`;
+  const now = Date.now();
+  const latest = o.expiration_time ? new Date(o.expiration_time).getTime() - ACCEPT_LEAD_MS : null;
+  const input = document.getElementById('accept-time');
+  input.min = toLocalInput(new Date(now + 60000));
+  input.max = latest ? toLocalInput(new Date(latest)) : '';
+  const preset = latest ? Math.min(now + 3600000, latest) : now + 3600000;
+  input.value = toLocalInput(new Date(preset));
+  document.getElementById('accept-err').textContent = '';
+  acceptBusy = false;
+  setWhen('now');
+  document.getElementById('accept-modal').classList.add('open');
+}
+
+function closeAccept() {
+  if (acceptBusy) return;
+  document.getElementById('accept-modal').classList.remove('open');
+  acceptOffer = null;
+}
+
+function setWhen(w) {
+  acceptWhen = w;
+  document.getElementById('when-now').classList.toggle('on', w === 'now');
+  document.getElementById('when-time').classList.toggle('on', w === 'time');
+  document.getElementById('accept-time').style.display = w === 'time' ? 'block' : 'none';
+  const exp = acceptOffer && acceptOffer.expiration_time ? ` Offer expires ${shortTime(acceptOffer.expiration_time)}.` : '';
+  document.getElementById('accept-note').textContent = (w === 'now' ? 'Sells it right away. Can’t be undone.' : 'You can cancel any time before then.') + exp;
+  document.getElementById('accept-err').textContent = '';
+  updateAcceptButton();
+}
+
+function updateAcceptButton() {
+  const btn = document.getElementById('accept-go');
+  const v = document.getElementById('accept-time').value;
+  btn.disabled = acceptBusy || (acceptWhen === 'time' && !v);
+  btn.textContent = acceptBusy ? 'Working…' : acceptWhen === 'now' ? 'Accept now' : 'Schedule accept';
+}
+
+async function submitAccept() {
+  if (!acceptOffer || acceptBusy) return;
+  const err = document.getElementById('accept-err');
+  err.textContent = '';
+  const payload = { offer_price: Number(acceptOffer.offer_price), quantity: acceptOffer.quantity || 1 };
+  if (acceptWhen === 'time') {
+    const d = new Date(document.getElementById('accept-time').value);
+    if (isNaN(d) || d.getTime() <= Date.now()) { err.textContent = 'Pick a time in the future.'; return; }
+    if (acceptOffer.expiration_time && d.getTime() > new Date(acceptOffer.expiration_time).getTime() - ACCEPT_LEAD_MS) {
+      err.textContent = `The offer expires ${shortTime(acceptOffer.expiration_time)}. Pick an earlier time.`; return;
+    }
+    payload.accept_at = d.toISOString();
+  }
+  acceptBusy = true; updateAcceptButton();
+  let message = '';
+  try {
+    const r = await fetch(`/api/best-offers/${encodeURIComponent(acceptOffer.best_offer_id)}/accept`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) message = typeof data.detail === 'string' ? data.detail : 'Something went wrong. Nothing was confirmed.';
+    else if (data.status === 'failed') message = `Not accepted: ${data.error}`;
+  } catch (e) {
+    message = 'Lost connection. Check the list below before trying again.';
+  }
+  acceptBusy = false;
+  if (message) { err.textContent = message; updateAcceptButton(); } else { closeAccept(); }
+  loadBestOffers();
+}
+
+async function cancelAccept(id, btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch(`/api/best-offers/${encodeURIComponent(id)}/cancel-accept`, { method: 'POST' });
+    if (!r.ok) alert((await r.json().catch(() => ({}))).detail || 'Could not cancel. Check eBay.');
+  } catch (e) {
+    alert('Lost connection. It may not be cancelled.');
+  }
+  loadBestOffers();
+}
+
+function renderAcceptResults(results) {
+  document.getElementById('accept-results').innerHTML = results.map(a => a.status === 'accepted'
+    ? `<div class="accept-result">✅ Accepted ${money(a.offer_price)} on ${escapeHtml(a.title || a.item_id)} · ${shortTime(a.finished_at)}</div>`
+    : `<div class="accept-result failed">❌ Not accepted: ${money(a.offer_price)} on ${escapeHtml(a.title || a.item_id)}. ${escapeHtml(a.error || '')} · ${shortTime(a.finished_at)}</div>`).join('');
+}
+
 function renderBestOffers(offers) {
+  bestOffersById = Object.fromEntries(offers.map(o => [o.best_offer_id, o]));
   const body = document.getElementById('best-offers-body');
   const label = document.getElementById('offers-count-label');
   label.textContent = offers.length ? `${offers.length} active offer${offers.length === 1 ? '' : 's'}` : 'No active offers right now';
   if (!offers.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty">No active Best Offers right now.</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty">No active Best Offers right now.</td></tr>';
     return;
   }
   body.innerHTML = offers.map(o => {
@@ -300,6 +457,7 @@ function renderBestOffers(offers) {
     return `
     <tr>
       <td>${o.gallery_url ? `<img class="thumb" src="${o.gallery_url}" loading="lazy">` : ''}</td>
+      <td>${acceptCell(o)}</td>
       <td class="title-cell"><a class="item-link" href="https://www.ebay.com/itm/${o.item_id}" target="_blank">${escapeHtml(o.title || o.item_id)}</a></td>
       <td class="buyer">${escapeHtml(o.buyer_user_id || '—')}</td>
       <td class="num offer-price">${o.offer_price != null ? '$' + Number(o.offer_price).toFixed(2) : '—'}</td>
@@ -316,8 +474,9 @@ async function loadBestOffers() {
     const r = await fetch('/api/best-offers');
     const data = await r.json();
     renderBestOffers(data.offers || []);
+    renderAcceptResults(data.accept_results || []);
   } catch (e) {
-    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="7" class="empty">Failed to load offers.</td></tr>';
+    document.getElementById('best-offers-body').innerHTML = '<tr><td colspan="8" class="empty">Failed to load offers.</td></tr>';
   }
 }
 
