@@ -2867,8 +2867,18 @@ async def ebay_sync_queue_dismiss(row_id: str, request: Request):
     business_id = require_auth(request)
     if not business_id:
         raise HTTPException(401, "Unauthorized")
-    res = (supabase.table("ebay_sync_queue").update({"status": "ignored"})
-           .eq("id", row_id).eq("business_id", business_id).in_("status", ["pending", "unmatched"]).execute())
+    # The table only allows ONE row per (variant, status), so an item that was
+    # removed once before can't be marked 'ignored' again (unique violation =
+    # "Remove from list" silently did nothing). In that case the old ignored
+    # row already records the dismissal, so just delete this open duplicate.
+    try:
+        res = (supabase.table("ebay_sync_queue").update({"status": "ignored"})
+               .eq("id", row_id).eq("business_id", business_id).in_("status", ["pending", "unmatched"]).execute())
+    except Exception as e:
+        if "23505" not in str(e) and "duplicate key" not in str(e):
+            raise
+        res = (supabase.table("ebay_sync_queue").delete()
+               .eq("id", row_id).eq("business_id", business_id).in_("status", ["pending", "unmatched"]).execute())
     if not res.data:
         raise HTTPException(404, "Row not found, or it was already pushed/resolved")
     return {"ok": True}
