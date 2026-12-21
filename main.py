@@ -2281,60 +2281,75 @@ def _check_new_shopify_sales_for_ebay_sync(business_id: str) -> dict:
     end_iso = now.strftime("%Y-%m-%dT%H:%M:%S-00:00")
     found = _find_shopify_sales_with_hdid_match(business_id, start_iso, end_iso)
 
-    queued = 0
+    # 12/21 fix: one bad row used to raise out of this whole function BEFORE
+    # the checkpoint below was saved (a Shopify-only sale with no eBay id hit
+    # the NOT NULL on ebay_item_id). The checkpoint then stayed stuck at 12/10
+    # and every 20-min run re-read every sale since then and re-added it to the
+    # open rows (qty_sold 637, 333...), and re-queued items already handled.
+    # Now: each row is isolated, and a sale with nothing to do on eBay (no eBay
+    # listing at all, or the listing already Ended/Completed) is never queued.
+    _NO_ACTION = ("Completed", "Ended")
+    queued, skipped, failed = 0, 0, 0
     for row in found["rows"]:
-        existing = (supabase.table("ebay_sync_queue").select("id,qty_sold,status")
-                    .eq("business_id", business_id).eq("shopify_variant_id", row["shopify_variant_id"])
-                    .eq("status", "pending").execute()).data
-        # Only an OPEN (pending) row absorbs a new sale. A row already
-        # pushed/ignored belongs to an EARLIER sale -- a repeat sale of the
-        # same product is a new event and always gets its own row (it used
-        # to be silently dropped, so eBay qty was never lowered for it).
-        if existing:
-            supabase.table("ebay_sync_queue").update({
-                "qty_sold": existing[0]["qty_sold"] + row["qty_sold"],
-                "discovered_at": now.isoformat(),
-            }).eq("id", existing[0]["id"]).execute()
-            queued += 1
-        else:
+        try:
+            existing = (supabase.table("ebay_sync_queue").select("id,qty_sold,status")
+                        .eq("business_id", business_id).eq("shopify_variant_id", row["shopify_variant_id"])
+                        .eq("status", "pending").execute()).data
+            if existing:
+                supabase.table("ebay_sync_queue").update({
+                    "qty_sold": existing[0]["qty_sold"] + row["qty_sold"],
+                    "discovered_at": now.isoformat(),
+                }).eq("id", existing[0]["id"]).execute()
+                queued += 1
+                continue
             live_status = _live_check_ebay_listing_status(business_id, row["ebay_item_id"])
+            if live_status in _NO_ACTION:
+                skipped += 1
+                continue
             supabase.table("ebay_sync_queue").insert({
                 "business_id": business_id, "shopify_variant_id": row["shopify_variant_id"],
                 "ebay_item_id": row["ebay_item_id"], "title": row["title"], "sku": row["sku"],
                 "qty_sold": row["qty_sold"], "status": "pending", "live_listing_status": live_status,
             }).execute()
             queued += 1
+        except Exception as e:
+            failed += 1
+            print(f"ebay_sync_check: row {row.get('shopify_variant_id')} failed, skipped: {e}")
 
-    # Unmatched Shopify sales: queue them too, as status 'unmatched', so they
-    # show in the panel with an explanation instead of disappearing. Push is
-    # still manual; a row with a title-fallback eBay id can be pushed like any
-    # other, one with none just says so and can be dismissed.
     for row in found.get("unmatched_rows") or []:
-        existing = (supabase.table("ebay_sync_queue").select("id,qty_sold,status")
-                    .eq("business_id", business_id).eq("shopify_variant_id", row["shopify_variant_id"])
-                    .in_("status", ["pending", "unmatched"]).execute()).data
-        # Same rule as above: only an open row absorbs a repeat sale.
-        if existing:
-            supabase.table("ebay_sync_queue").update({
-                "qty_sold": existing[0]["qty_sold"] + row["qty_sold"], "discovered_at": now.isoformat(),
-            }).eq("id", existing[0]["id"]).execute()
-            queued += 1
-        else:
+        try:
+            if not row.get("ebay_item_id"):
+                skipped += 1  # sold on Shopify, no eBay listing exists -- nothing to push
+                continue
+            existing = (supabase.table("ebay_sync_queue").select("id,qty_sold,status")
+                        .eq("business_id", business_id).eq("shopify_variant_id", row["shopify_variant_id"])
+                        .in_("status", ["pending", "unmatched"]).execute()).data
+            if existing:
+                supabase.table("ebay_sync_queue").update({
+                    "qty_sold": existing[0]["qty_sold"] + row["qty_sold"], "discovered_at": now.isoformat(),
+                }).eq("id", existing[0]["id"]).execute()
+                queued += 1
+                continue
             live_status = row.get("fallback_status")
-            if row.get("ebay_item_id"):
-                try:
-                    live_status = _live_check_ebay_listing_status(business_id, row["ebay_item_id"])
-                except Exception:
-                    pass
+            try:
+                live_status = _live_check_ebay_listing_status(business_id, row["ebay_item_id"])
+            except Exception:
+                pass
+            if live_status in _NO_ACTION:
+                skipped += 1
+                continue
             supabase.table("ebay_sync_queue").insert({
                 "business_id": business_id, "shopify_variant_id": row["shopify_variant_id"],
                 "ebay_item_id": row.get("ebay_item_id"), "title": row["title"], "sku": row["sku"],
                 "qty_sold": row["qty_sold"], "status": "unmatched", "live_listing_status": live_status,
             }).execute()
             queued += 1
+        except Exception as e:
+            failed += 1
+            print(f"ebay_sync_check: unmatched row {row.get('shopify_variant_id')} failed, skipped: {e}")
 
     save_ebay_setting(business_id, "EBAY_SYNC_QUEUE_LAST_CHECKED_AT", now.isoformat())
-    return {"queued": queued, "unmatched_no_hdid": found["unmatched_no_hdid"], "checked_at": now.isoformat()}
+    return {"queued": queued, "skipped": skipped, "failed": failed, "unmatched_no_hdid": found["unmatched_no_hdid"], "checked_at": now.isoformat()}
 
 async def ebay_sync_check_worker():
     """Automatic discovery, no button needed -- runs every 20 min. Pure
@@ -2375,6 +2390,8 @@ async def ebay_sync_queue(request: Request):
     rows = (supabase.table("ebay_sync_queue").select("*")
             .eq("business_id", business_id).in_("status", ["pending", "unmatched"])
             .order("discovered_at", desc=True).execute()).data or []
+    # Nothing can be pushed to an eBay listing that's already over -- keep it off the list.
+    rows = [r for r in rows if r.get("live_listing_status") not in ("Completed", "Ended")]
     rows = await asyncio.to_thread(_attach_current_quantities, business_id, rows)
     return {"rows": rows}
 
