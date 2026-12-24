@@ -28,6 +28,11 @@ if _os.path.isdir("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
+# Sign in by approving on a phone that's already signed in (12/24).
+import phone_login as _phone_login
+_phone_login.init(supabase, templates)
+app.include_router(_phone_login.router)
+
 # ------------------------------------------------------------------ #
 #  GROK EDITOR LOGIN (11/8, ported from production Lister's editor role).
 #  The same Grok Bot login (business_editors table, shared Supabase) can sign
@@ -7758,6 +7763,20 @@ async def set_capture_lot_star(lot_id: str, request: Request, body: dict = Body(
     supabase.table("auction_lots").update({"is_favorite": starred}).eq("id", lot_id).execute()
     return {"ok": True, "starred": starred}
 
+@app.post("/api/auction/capture/lots/{lot_id}/deep-star")
+async def set_capture_lot_deep_star(lot_id: str, request: Request, body: dict = Body(...)):
+    """Owner-only red star = deeply researched, high confidence in own notes.
+    Separate from the yellow star (stored in auction_lots.is_double_deep)."""
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    if get_session_role(request) == "editor":
+        raise HTTPException(403, "Editor login can't star lots")
+    _owned_lot(lot_id, business_id)
+    starred = bool(body.get("starred"))
+    supabase.table("auction_lots").update({"is_double_deep": starred}).eq("id", lot_id).execute()
+    return {"ok": True, "starred": starred}
+
 @app.patch("/api/auction/capture/lots/{lot_id}/notes")
 async def update_capture_lot_notes(lot_id: str, body: dict = Body(...)):
     res = (supabase.table("auction_lots")
@@ -7792,78 +7811,89 @@ Return ONLY a raw JSON array, no markdown, no backticks:
 [{{"item_name": "...", "item_description": "...", "quantity": "...", "confidence": "high"|"low"}}]
 If you truly cannot identify anything, return []."""
 
-def _gemini_itemize_call(model, prompt: str, photo_url: Optional[str]) -> list:
-    """One Gemini call. If photo_url is given, fetches and attaches that single image."""
-    import json, re
+ITEMIZE_MODEL = "gemini-3.5-flash-lite"   # cheapest current Gemini with vision; only runs on a button press
+
+def _gemini_itemize_call(gemini_key: str, prompt: str, photo_url: Optional[str]) -> list:
+    """One Gemini call. If photo_url is given, fetches and attaches that single image.
+    Raises with Gemini's own message on failure so the caller can show it."""
+    import base64, json, re
     from json_repair import repair_json
     import requests as _requests
 
-    parts = [prompt]
+    parts = [{"text": prompt}]
     if photo_url:
         try:
-            img = _requests.get(photo_url, timeout=20)
+            img = _requests.get(photo_url, timeout=20, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"})
             img.raise_for_status()
             ctype = img.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
             if ctype not in ("image/jpeg", "image/png", "image/webp"):
                 ctype = "image/jpeg"
-            parts.append({"mime_type": ctype, "data": img.content})
+            parts.append({"inline_data": {"mime_type": ctype, "data": base64.b64encode(img.content).decode()}})
         except Exception as e:
             print(f"itemize: could not fetch photo {photo_url}: {e}")
 
-    response = model.generate_content(parts, generation_config={"max_output_tokens": 4000})
-    raw = (response.text or "").strip()
+    resp = _requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{ITEMIZE_MODEL}:generateContent",
+        headers={"x-goog-api-key": gemini_key},
+        json={"contents": [{"parts": parts}],
+              "generationConfig": {"maxOutputTokens": 8000, "responseMimeType": "application/json"}},
+        timeout=60,
+    )
+    if not resp.ok:
+        try:
+            msg = resp.json().get("error", {}).get("message") or resp.text[:300]
+        except Exception:
+            msg = resp.text[:300]
+        raise RuntimeError(f"Gemini {resp.status_code}: {msg}")
+    cands = resp.json().get("candidates") or [{}]
+    raw = "".join(p.get("text") or "" for p in (cands[0].get("content") or {}).get("parts") or []
+                  if not p.get("thought")).strip()
+    if not raw:
+        raise RuntimeError(f"Gemini returned nothing ({cands[0].get('finishReason') or 'no reason given'})")
     raw = re.sub(r"^```[a-z]*\n?", "", raw, flags=re.IGNORECASE)
     raw = re.sub(r"\n?```$", "", raw).strip()
     start, end = raw.find("["), raw.rfind("]") + 1
     if start >= 0 and end > start:
         raw = raw[start:end]
     try:
-        return json.loads(raw) if raw else []
+        data = json.loads(raw)
     except Exception:
-        return json.loads(repair_json(raw))
+        data = json.loads(repair_json(raw) or "[]")
+    return [it for it in (data if isinstance(data, list) else [data]) if isinstance(it, dict) and it.get("item_name")]
 
 def _itemize_lot_deep(lot: dict) -> list:
-    """Bulk-lot itemization: one Gemini call PER PHOTO, results merged. Deletes any
-    existing (e.g. title-only) items first."""
-    import google.generativeai as genai
-
+    """Bulk-lot itemization: one Gemini call PER PHOTO, results merged. The existing
+    items are replaced only once new ones are in hand -- a failed AI call never
+    wipes what was already there."""
     gemini_key = os.getenv("GEMINI_API_KEY", "")
     if not gemini_key:
         raise HTTPException(400, "GEMINI_API_KEY not set")
 
     lot_id = lot["id"]
-    genai.configure(api_key=gemini_key)
-    model = genai.GenerativeModel("gemini-2.5-flash")
-
     prompt = ITEMIZE_PROMPT.format(title=lot.get("title") or "(no title)",
                                     description=lot.get("description") or "(no description)")
-    photo_urls = lot.get("photo_urls") or []
-
-    all_items = []
-    if photo_urls:
-        for url in photo_urls:
-            try:
-                all_items.extend(_gemini_itemize_call(model, prompt, url))
-            except Exception as e:
-                print(f"itemize: skipping photo {url} after Gemini error: {e}")
-    else:
+    all_items, last_err = [], None
+    for url in (lot.get("photo_urls") or [None]):
         try:
-            all_items.extend(_gemini_itemize_call(model, prompt, None))
+            all_items.extend(_gemini_itemize_call(gemini_key, prompt, url))
         except Exception as e:
-            raise HTTPException(500, f"Gemini itemize error: {e}")
+            last_err = e
+            print(f"itemize: lot {lot.get('lot_number')} photo {url} failed: {e}", flush=True)
+    if not all_items:
+        raise HTTPException(502, str(last_err) if last_err else "The AI couldn't identify any items in this lot")
 
-    supabase.table("auction_lot_items").delete().eq("lot_id", lot_id).execute()
-    inserted = []
-    for it in all_items:
-        row = {
-            "lot_id": lot_id,
-            "item_name": (it.get("item_name") or "")[:300],
-            "item_description": (it.get("item_description") or "")[:1000],
-            "quantity": str(it.get("quantity") or "")[:50],
-            "confidence": it.get("confidence") if it.get("confidence") in ("high", "low") else "low",
-        }
-        ins = supabase.table("auction_lot_items").insert(row).execute()
-        inserted.append(ins.data[0])
+    old_ids = [r["id"] for r in (supabase.table("auction_lot_items").select("id").eq("lot_id", lot_id).execute().data or [])]
+    inserted = supabase.table("auction_lot_items").insert([{
+        "lot_id": lot_id,
+        "item_name": str(it.get("item_name") or "")[:300],
+        "item_description": str(it.get("item_description") or "")[:1000],
+        "quantity": str(it.get("quantity") or "")[:50],
+        "confidence": it.get("confidence") if it.get("confidence") in ("high", "low") else "low",
+    } for it in all_items]).execute().data or []
+    if old_ids:
+        supabase.table("auction_lot_items").delete().in_("id", old_ids).execute()
 
     supabase.table("auction_lots").update({"itemized": True, "is_bulk_lot": True}).eq("id", lot_id).execute()
     return inserted
@@ -7931,48 +7961,39 @@ async def itemize_capture_lot(lot_id: str):
     return {"lot_id": lot_id, "items": inserted}
 
 @app.post("/api/auction/capture/lots/{lot_id}/flag-as-lot")
-async def flag_capture_lot_as_bulk(lot_id: str):
-    """Self-serve 'this is actually a mixed lot' action: re-scrapes the listing page
-    for all photos, re-hosts them, then runs the deep per-photo itemization."""
-    lot_res = supabase.table("auction_lots").select("*").eq("id", lot_id).single().execute()
-    if not lot_res.data:
-        raise HTTPException(404, "Lot not found")
-    lot = lot_res.data
+def flag_capture_lot_as_bulk(lot_id: str, request: Request):
+    """'This is actually a mixed lot': marks it LOT, then itemizes it from its photos.
+    12/24: used to refuse any lot without a listing_url -- which is every BidSpotter
+    lot -- so it never worked there. The link is now only used to look for extra
+    photos. The flag is saved first and sticks even if the AI step fails. Plain def
+    (threadpool) so the AI call doesn't freeze the app for everyone else."""
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    if get_session_role(request) == "editor":
+        raise HTTPException(403, "Editor login can't flag lots")
+    _owned_lot(lot_id, business_id)
+    lot = supabase.table("auction_lots").select("*").eq("id", lot_id).single().execute().data
 
-    if not lot.get("listing_url"):
-        raise HTTPException(400, "Lot has no listing_url to re-scrape photos from")
+    patch = {"is_bulk_lot": True}
+    if lot.get("listing_url"):
+        existing_urls = lot.get("photo_urls") or []
+        found_urls = _scrape_all_lot_photos(lot["listing_url"], lot.get("title"))
+        # On JS-rendered sites the static HTML has no real gallery, so a "successful"
+        # scrape can be just page icons. More than ~6, or fewer than we already have,
+        # means trust the photos captured live instead.
+        if found_urls and len(existing_urls) < len(found_urls) <= 6:
+            patch["photo_urls"] = [
+                _download_and_store_lot_photo(url, lot["session_id"], lot.get("lot_number") or "lot", i) or url
+                for i, url in enumerate(found_urls)]
+    supabase.table("auction_lots").update(patch).eq("id", lot_id).execute()
+    lot.update(patch)
 
-    existing_urls = lot.get("photo_urls") or []
-    found_urls = _scrape_all_lot_photos(lot["listing_url"], lot.get("title"))
-
-    # Sanity check: on JS-rendered sites (confirmed on Roller Auctions) the static HTML
-    # doesn't contain the real photo gallery at all, so a "successful" scrape can still
-    # just be page icons/badges near the title. A believable single lot rarely has more
-    # than ~6 real photos — if we got more than that, trust the re-scrape less than the
-    # photo we already know is real (captured live during the initial pass).
-    if not found_urls:
-        found_urls = existing_urls
-    elif len(found_urls) > 6:
-        print(f"flag-as-lot: scrape returned {len(found_urls)} images for {lot['listing_url']} — "
-              f"looks unreliable (likely a JS-rendered gallery not present in static HTML), "
-              f"falling back to the {len(existing_urls)} already-known photo(s)")
-        found_urls = existing_urls or found_urls[:1]
-
-    stored_urls = []
-    for i, url in enumerate(found_urls):
-        stored = _download_and_store_lot_photo(url, lot["session_id"], lot.get("lot_number") or "lot", i)
-        stored_urls.append(stored or url)
-
-    supabase.table("auction_lots").update({
-        "photo_urls": stored_urls,
-        "is_bulk_lot": True,
-    }).eq("id", lot_id).execute()
-    lot["photo_urls"] = stored_urls
-
-    inserted = _itemize_lot_deep(lot)
-    lot["items"] = inserted
-    lot["itemized"] = True
-    lot["is_bulk_lot"] = True
+    try:
+        lot["items"] = _itemize_lot_deep(lot)
+        lot["itemized"] = True
+    except Exception as e:
+        lot["itemize_error"] = str(getattr(e, "detail", None) or e)[:300]
     return lot
 
 @app.post("/api/auction/capture/sessions/{session_id}/itemize-all")

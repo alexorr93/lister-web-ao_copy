@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Approve sign-in — Lister AI</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/favicon.png">
+<link rel="manifest" href="/static/manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lister AI">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#0a0c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; min-height:100vh; display:flex; align-items:center; justify-content:center; }
+  .card { background:#111318; border:1px solid #1e2330; border-radius:16px; padding:40px; width:100%; max-width:400px; }
+  .logo { text-align:center; margin-bottom:32px; }
+  .logo img { width:56px; height:56px; border-radius:50%; }
+  .logo h1 { font-size:22px; font-weight:800; margin-top:12px; }
+  .logo p { color:#64748b; font-size:13px; margin-top:4px; }
+  .field { margin-bottom:16px; }
+  .field label { display:block; font-size:12px; color:#64748b; font-weight:600; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.05em; }
+  .field input { width:100%; background:#0f1117; border:1px solid #1e2330; border-radius:8px; padding:12px 14px; color:#f1f5f9; font-size:14px; outline:none; transition:border-color 0.2s; }
+  .field input:focus { border-color:#22c55e; }
+  .btn { width:100%; background:#22c55e; border:none; border-radius:8px; padding:13px; color:#000; font-size:15px; font-weight:700; cursor:pointer; margin-top:8px; transition:background 0.2s; }
+  .btn:hover { background:#16a34a; }
+  .error { background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:8px; padding:12px; color:#ef4444; font-size:13px; margin-bottom:16px; }
+  .link { text-align:center; margin-top:20px; font-size:13px; color:#64748b; }
+  .link a { color:#22c55e; text-decoration:none; }
+  .phone { text-align:center; }
+  .phone p { color:#94a3b8; font-size:13px; line-height:1.5; }
+  .qr { background:#fff; border-radius:12px; padding:8px; width:196px; height:196px; margin:14px auto; }
+  .qr svg { width:100%; height:100%; display:block; }
+  .code { font-family:ui-monospace,Menlo,monospace; font-size:26px; font-weight:700; letter-spacing:.18em; margin:6px 0 2px; }
+  .or { display:flex; align-items:center; gap:12px; color:#64748b; font-size:12px; margin:24px 0 18px; }
+  .or::before, .or::after { content:""; flex:1; height:1px; background:#1e2330; }
+  .btn.ghost { background:transparent; border:1px solid #334155; color:#f1f5f9; }
+  .sub { color:#94a3b8; font-size:14px; line-height:1.5; text-align:center; margin-bottom:18px; }
+  .dev { text-align:center; font-size:18px; font-weight:700; margin-bottom:6px; }
+  .code { text-align:center; margin-bottom:18px; }
+  .codein { font-size:24px !important; letter-spacing:.18em; text-align:center; text-transform:uppercase; }
+  .btn { padding:16px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo"><img src="/static/favicon.png" alt="Logo">
+    <h1>{% if state == "approved" %}Approved{% elif state == "denied" %}Denied{% else %}Approve sign-in{% endif %}</h1></div>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  {% if state == "confirm" %}
+  <div class="dev">{{ device }}</div>
+  <p class="sub">wants to sign in to Lister. Approve only if this code is on the screen in front of you.</p>
+  <div class="code">{{ code }}</div>
+  <form method="POST" action="/link">
+    <input type="hidden" name="code" value="{{ code }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn" type="submit" name="action" value="approve">Approve</button>
+    <button class="btn ghost" type="submit" name="action" value="deny">Not me</button>
+  </form>
+  {% elif state == "approved" %}
+  <p class="sub">{{ device }} is signing in now. You can close this page.</p>
+  {% elif state == "denied" %}
+  <p class="sub">{{ device }} was not signed in.</p>
+  {% elif state == "enter" %}
+  <form method="GET" action="/link">
+    <div class="field"><label>Code on the other screen</label><input class="codein" name="c" maxlength="7" required autofocus autocomplete="off" autocapitalize="characters" data-lpignore="true" data-1p-ignore></div>
+    <button class="btn" type="submit">Next</button>
+  </form>
+  {% else %}
+  <p class="sub">This phone isn't signed in to this app in this browser. Sign in here once, then scan the code again.</p>
+  <a class="btn" href="/login" style="display:block;text-align:center;text-decoration:none">Sign in on this phone</a>
+  {% endif %}
+</div>
+</body>
+</html>
