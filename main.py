@@ -8010,6 +8010,11 @@ def _sheet_patch(body: dict) -> dict:
             if not math.isfinite(num):
                 raise HTTPException(400, f"'{t[:40]}' isn't a number")
             patch[k] = num
+        elif k == "liquidity_rating":
+            score = t.split("/")[0].strip()
+            if score not in ("1", "2", "3", "4", "5"):
+                raise HTTPException(400, "Liquidity is a score from 1 to 5")
+            patch[k] = score
         else:
             patch[k] = t[:50] if k == "quantity" else t[:1000]
     return patch
