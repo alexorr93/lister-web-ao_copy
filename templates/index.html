@@ -619,6 +619,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="owner-only btn" id="grok-done-filter-btn" onclick="toggleGrokDoneFilter()" title="Show only lots Grok has finished (yellow)">🟡 Grok Done</button>
       <button class="owner-only btn" id="starred-filter-btn" onclick="toggleStarredFilter()" title="Show only starred lots">⭐ Starred</button>
       <button class="owner-only btn" id="deep-filter-btn" onclick="toggleDeepFilter()" title="Show only red-star lots: researched deep, high confidence in your notes"><span style="color:#ef4444;">★</span> Deep</button>
+      <button class="btn" id="lots-filter-btn" onclick="toggleLotsFilter()" title="Show only lots flagged as LOT">🏷️ LOTs</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
     <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Itemized sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
@@ -2687,6 +2688,21 @@ function _paintDeepBtn() {
   b.style.borderColor = deepOnly ? '#ef4444' : '';
   b.firstElementChild.style.color = deepOnly ? '#fff' : '#ef4444';
 }
+let lotsOnly = !!_loadView().lotsOnly && !IS_EDITOR;
+function toggleLotsFilter() {
+  lotsOnly = !lotsOnly;
+  _saveView({lotsOnly});
+  renderAuctionTable();
+}
+function _paintLotsBtn() {
+  const b = document.getElementById('lots-filter-btn');
+  if (!b) return;
+  const n = auctionLotsCache.filter(l => l.is_bulk_lot).length;
+  b.textContent = `🏷️ LOTs${n ? ` (${n})` : ''}`;
+  b.style.background = lotsOnly ? '#f59e0b' : '';
+  b.style.color = lotsOnly ? '#0b1120' : '';
+  b.style.borderColor = lotsOnly ? '#f59e0b' : '';
+}
 function _paintDeepStar(lotId, on) {
   const btn = document.getElementById(`lot-deep-${lotId}`);
   if (btn) { btn.textContent = on ? '★' : '☆'; btn.style.color = on ? '#ef4444' : 'var(--muted)'; }
@@ -2730,10 +2746,12 @@ function renderAuctionTable() {
   _paintGrokDoneBtn();
   _paintStarredBtn();
   _paintDeepBtn();
+  _paintLotsBtn();
   let lots = auctionLotsCache;
   if (grokDoneOnly && !IS_EDITOR) lots = lots.filter(l => l.grok_state === 'actioned');
   if (starredOnly && !IS_EDITOR) lots = lots.filter(l => l.is_favorite);
   if (deepOnly && !IS_EDITOR) lots = lots.filter(l => l.is_double_deep);
+  if (lotsOnly) lots = lots.filter(l => l.is_bulk_lot);
   if (lotSortDir) {
     lots = lots.slice().sort((a, b) => {
       const [an, as_] = lotNumberSortKey(a.lot_number);
@@ -2743,7 +2761,7 @@ function renderAuctionTable() {
     });
   }
   if (!lots.length) {
-    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
+    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
     return;
   }
   const money = v => (v === null || v === undefined) ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
