@@ -1139,12 +1139,12 @@ async def dashboard(request: Request):
     if is_editor:
         return templates.TemplateResponse("index.html", {"request": request, "is_admin": nav["is_admin"], "account_label": "Grok (editor)", "active_tab": "intake", "is_editor": True})
     if not request.query_params.get("tab"):
-        # This environment's nav only shows Auctions/Auction Monitor/Analytics/Flags --
-        # Intake isn't reachable from anywhere in the nav here, so landing on bare "/"
-        # shouldn't show it either. Flags (a real separate page, not a JS tab inside
-        # index.html) is the main working view here, so that's the actual landing page.
+        # Opening the app at its bare address goes back to the page you were last on
+        # (cookie kept by _nav.html); Auctions if there isn't one yet.
         from fastapi.responses import RedirectResponse
-        return RedirectResponse("/flags", status_code=302)
+        last = {"flags": "/flags", "auction-monitor": "/auction-monitor", "analytics": "/analytics",
+                "auction": "/?tab=auction", "settings": "/?tab=settings"}.get(request.cookies.get("input_last_page", ""))
+        return RedirectResponse(last or ("/?tab=auction" if nav["is_admin"] else "/flags"), status_code=302)
     auction_boot = None
     if request.query_params.get("tab") == "auction":
         # Server-render the Auctions tab's data (sessions + the day you were last on)

@@ -45,3 +45,21 @@
   <a class="nav-download" href="/logout" style="color:#ef4444;border-color:#7f1d1d;">⏻ Logout</a>
   {% endif %}
 </nav>
+{% if not is_editor %}
+<script>
+// Remember the page you're on, so opening the app at "/" comes back here (see dashboard() in main.py).
+(function () {
+  var page = location.pathname === '/' ? (new URLSearchParams(location.search).get('tab') || '') : location.pathname.slice(1);
+  function save() {
+    if (['flags', 'auction', 'auction-monitor', 'analytics', 'settings'].indexOf(page) > -1 && document.visibilityState === 'visible')
+      document.cookie = 'input_last_page=' + page + '; path=/; max-age=31536000; samesite=lax';
+  }
+  save();
+  document.addEventListener('visibilitychange', save);   // several tabs open: the last one you looked at wins
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.nav-btn[data-tab]');
+    if (b) { page = b.dataset.tab; save(); }
+  });
+})();
+</script>
+{% endif %}
