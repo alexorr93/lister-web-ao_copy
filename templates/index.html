@@ -325,10 +325,20 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 /* Grok editor login: everything except viewing lots + entering values is hidden.
    The server refuses all of it anyway; this just keeps the page clean. */
 .editor-mode .owner-only { display:none !important; }
+/* lot search */
+#lot-search-wrap { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }
+#lot-search { flex:1 1 200px; min-width:0; box-sizing:border-box; font-size:16px; padding:12px 14px; background:var(--surface); color:var(--text); border:1px solid #3b82f6; border-radius:10px; outline:none; }
+#lot-search:focus { box-shadow:0 0 0 2px #3b82f655; }
+#lot-search-count { flex-basis:100%; font-size:12px; color:var(--muted); }
+#lot-search-count:empty { display:none; }
+#lot-search-count b { color:var(--text); }
+#lot-search-count .btn { font-size:11px; padding:3px 9px; margin:2px 0; }
+#tab-auction.searching .hide-in-search { display:none; }
 /* itemized sheet */
 #lot-sheet { position:fixed; inset:0; z-index:900; background:rgba(0,0,0,.7); display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; }
 #lot-sheet .panel { width:100%; max-width:1500px; height:100%; max-height:900px; background:#0b1120; border:1px solid var(--border); border-radius:14px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 20px 60px rgba(0,0,0,.6); }
-@media (max-width:700px) { #lot-sheet { padding:8px; width:100vw; height:100dvh; } #lot-sheet .bar .t { flex-basis:100%; } #sheet-status:empty { display:none; } }
+#sheet-close { order:9; width:44px; height:44px; flex:none; border:none; border-radius:10px; background:#dc2626; color:#fff; font-size:20px; font-weight:700; cursor:pointer; }
+@media (max-width:1000px) { #lot-sheet { padding:8px; } #lot-sheet .bar { padding:8px 10px; } #lot-sheet .bar .t { flex:1 1 calc(100% - 60px); max-width:calc(100% - 56px); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; } #sheet-close { order:0; } #sheet-status:empty { display:none; } #lot-sheet-grid input { font-size:16px; } }
 #lot-sheet .bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--border); }
 #lot-sheet .bar .t { flex:1 1 300px; font-weight:700; font-size:14px; color:var(--text); }
 #lot-sheet .bar a.btn { text-decoration:none; }
@@ -564,8 +574,13 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
 
   <!-- AUCTION TAB -->
   <div class="tab-content" id="tab-auction">
+    <div id="lot-search-wrap">
+      <input type="text" id="lot-search" placeholder="🔎 Search lots: title, lot #, part #, notes" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore name="lot-search-nofill" oninput="lotSearchInput()" onkeydown="if(event.key==='Escape')clearLotSearch(); if(event.key==='Enter')this.blur();"/>
+      <button class="btn" id="lot-search-clear" onclick="clearLotSearch()" style="display:none;" aria-label="Clear search">✕ Clear</button>
+      <div id="lot-search-count"></div>
+    </div>
     <!-- PDF Auction Scanner -->
-    <div class="owner-only" style="margin-bottom:20px;">
+    <div class="owner-only hide-in-search" style="margin-bottom:20px;">
       <label class="pdf-upload-btn" id="pdf-drop-zone" for="pdf-input">
         <input type="file" id="pdf-input" accept=".pdf" onchange="scanPdfAuction(this)">
         📄 Upload auction PDF
@@ -593,7 +608,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
         </div>
       </div>
     </div>
-    <div class="owner-only">
+    <div class="owner-only hide-in-search">
     <div style="border-top:1px solid var(--border);padding-top:16px;margin-bottom:10px;font-size:14px;font-weight:700;color:var(--text);">🔨 Live Lot Capture</div>
     <div style="font-size:11px;color:var(--muted);margin-bottom:10px;">Paste an auction catalog or watchlist URL. Dickensheet (bid.dickensheet.com) links capture automatically — note a page number if needed (e.g. "page 2"), default is page 1. Roller Auction and BidSpotter links are wired up but currently blocked (Roller: query format mismatch; BidSpotter: bot-protection wall) — ask Claude in chat for those two for now. Other auction sites aren't wired up yet either. Every lot captures instantly with no AI cost — the item is just the title. Later, click "Flag as LOT" on any row that's actually a mixed/bulk lot to pull all its photos and itemize it in detail.</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
@@ -2688,6 +2703,44 @@ function _paintDeepBtn() {
   b.style.borderColor = deepOnly ? '#ef4444' : '';
   b.firstElementChild.style.color = deepOnly ? '#fff' : '#ef4444';
 }
+// Search box (12/26): every word must match. Short plain words match the START of a word, so
+// "lot" finds "Lot of..." but not "pilot"; anything longer or with a digit matches anywhere.
+let lotSearch = '', _lotSearchTimer = null;
+function lotSearchTest(q) {
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean).map(t => {
+    const safe = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp((/^[a-z]{1,3}$/.test(t) ? '(^|[^a-z0-9])' : '') + safe, 'i');
+  });
+  return l => {
+    const s = [l.lot_number, l.title, l.description, l.notes].concat(sheetLines(l).map(i => [i.item_name, i.part_number, i.item_description].join(' '))).join(' \n ');
+    return terms.every(r => r.test(s));
+  };
+}
+function lotSearchInput() {
+  clearTimeout(_lotSearchTimer);
+  _lotSearchTimer = setTimeout(() => {
+    lotSearch = document.getElementById('lot-search').value.trim();
+    document.getElementById('tab-auction').classList.toggle('searching', !!lotSearch);
+    renderAuctionTable();
+  }, 200);
+}
+function clearLotSearch() { document.getElementById('lot-search').value = ''; lotSearchInput(); }
+function _paintLotSearch(shown) {
+  const c = document.getElementById('lot-search-count');
+  document.getElementById('lot-search-clear').style.display = lotSearch ? '' : 'none';
+  if (!lotSearch) { c.innerHTML = ''; return; }
+  const test = lotSearchTest(lotSearch);
+  const days = (auctionSessions || []).filter(s => s.id !== activeSession && auctionLotsBySession[s.id])
+    .map(s => [s, auctionLotsBySession[s.id].filter(test).length]).filter(d => d[1])
+    .sort((a, b) => String(a[0].name).localeCompare(String(b[0].name), undefined, {numeric: true}));
+  const filters = !IS_EDITOR && (starredOnly || deepOnly || grokDoneOnly) || lotsOnly;
+  c.innerHTML = `<b>${shown.toLocaleString()} lot${shown === 1 ? '' : 's'}</b> on this day${filters ? ' (other filters are on too)' : ''}`
+    + (days.length ? ' · Also on: ' + days.map(([s, n]) => `<button class="btn" onclick="searchGoToDay('${s.id}')">${escCell(String(s.name || 'Untitled').split(' - ')[0])} (${n.toLocaleString()})</button>`).join(' ') : '');
+}
+function searchGoToDay(id) {
+  document.getElementById('auction-session-select').value = id;
+  _saveView({session: id, scroll: 0}); loadAuctionItems(id, true);
+}
 let lotsOnly = !!_loadView().lotsOnly && !IS_EDITOR;
 function toggleLotsFilter() {
   lotsOnly = !lotsOnly;
@@ -2752,6 +2805,8 @@ function renderAuctionTable() {
   if (starredOnly && !IS_EDITOR) lots = lots.filter(l => l.is_favorite);
   if (deepOnly && !IS_EDITOR) lots = lots.filter(l => l.is_double_deep);
   if (lotsOnly) lots = lots.filter(l => l.is_bulk_lot);
+  if (lotSearch) lots = lots.filter(lotSearchTest(lotSearch));
+  _paintLotSearch(lots.length);
   if (lotSortDir) {
     lots = lots.slice().sort((a, b) => {
       const [an, as_] = lotNumberSortKey(a.lot_number);
@@ -2761,7 +2816,7 @@ function renderAuctionTable() {
     });
   }
   if (!lots.length) {
-    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
+    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
     return;
   }
   const money = v => (v === null || v === undefined) ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
@@ -3299,14 +3354,26 @@ function openLotSheet(lotId) {
   }
   document.body.style.overflow = document.documentElement.style.overflow = 'hidden';
   _sheetLoad(); _sheetDraw();
-  o.tabIndex = -1; o.focus();
+  _sheetFit();
+  o.tabIndex = -1; o.focus({preventScroll: true});
+  try { history.pushState({lotSheet: 1}, ''); } catch (e) {}   // phone Back button closes the sheet
 }
-function closeLotSheet() {
+// Pin the pop-out to what's really on screen (phones: zoomed-out page, address bar, keyboard).
+function _sheetFit() {
+  const o = document.getElementById('lot-sheet'), v = window.visualViewport;
+  if (!o || !v) return;
+  Object.assign(o.style, {left: v.offsetLeft + 'px', top: v.offsetTop + 'px', right: 'auto', bottom: 'auto', width: v.width + 'px', height: v.height + 'px'});
+}
+if (window.visualViewport) ['resize', 'scroll'].forEach(e => visualViewport.addEventListener(e, _sheetFit));
+window.addEventListener('popstate', () => { if (_sheet) closeLotSheet(true); });
+function closeLotSheet(fromBack) {
+  if (!_sheet) return;
   const a = document.activeElement;
   if (a && a.closest && a.closest('#lot-sheet')) a.blur();   // commits the cell you're in
   const o = document.getElementById('lot-sheet'); if (o) o.remove();
   document.body.style.overflow = document.documentElement.style.overflow = '';
   _sheet = null;
+  if (fromBack !== true && history.state && history.state.lotSheet) history.back();
   if (!_typingInAuction()) renderAuctionTable();
 }
 function _sheetLoad() {
@@ -3350,12 +3417,12 @@ function _sheetDraw() {
   const y = old ? old.scrollTop : 0, x = old ? old.scrollLeft : 0;
   const sess = (auctionSessions || []).find(s => s.id === lot.session_id) || {}, cat = sess.source_url || sess.source_catalog_url || '';
   const btn = 'class="btn" style="font-size:12px;padding:6px 12px;"';
-  o.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="Itemized sheet"><div class="bar"><div class="t">Lot ${escCell(lot.lot_number || '?')}: ${escCell(lot.title || '')}</div>
+  o.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="Itemized sheet"><div class="bar"><div class="t" title="${escCell(lot.title || '')}">Lot ${escCell(lot.lot_number || '?')}: ${escCell(lot.title || '')}</div>
+      <button id="sheet-close" onclick="closeLotSheet()" aria-label="Close">✕</button>
       ${cat ? `<a ${btn} href="${escCell(_catalogSearchUrl(cat, lot.title))}" target="_blank" rel="noopener">See all photos ↗</a>` : ''}
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
-      <span id="sheet-status"></span>
-      <button ${btn} onclick="closeLotSheet()">✕ Close</button></div>
+      <span id="sheet-status"></span></div>
     <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table></div></div>`;
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
