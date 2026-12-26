@@ -343,7 +343,7 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet .bar .t { flex:1 1 300px; font-weight:700; font-size:14px; color:var(--text); }
 #lot-sheet .bar a.btn { text-decoration:none; }
 #sheet-status { font-size:12px; min-width:60px; }
-#lot-sheet-scroll { flex:1; min-height:0; overflow:auto; }
+#lot-sheet-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 #toast { z-index:950; }
 #lot-sheet-grid { border-collapse:separate; border-spacing:0; width:100%; font-size:13px; }
 #lot-sheet-grid th, #lot-sheet-grid td { border-right:1px solid #2b3a55; border-bottom:1px solid #2b3a55; padding:0; }
@@ -637,7 +637,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="btn" id="lots-filter-btn" onclick="toggleLotsFilter()" title="Show only lots flagged as LOT">🏷️ LOTs</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
-    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Itemized sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
+    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
     <div id="metric-progress" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <div style="font-size:12px;font-weight:600;color:var(--amber);text-transform:uppercase;letter-spacing:0.06em;" id="metric-progress-label">Running...</div>
@@ -2833,9 +2833,9 @@ function renderAuctionTable() {
     const itemsHtml = lot.is_bulk_lot
       ? `<div onclick="openLotSheet('${lot.id}')" style="cursor:pointer;" title="Open the itemized sheet">${_lines.slice(0, 8).map(_lineHtml).join('')}${_lines.length > 8 ? `<div style="color:var(--muted);">+ ${_lines.length - 8} more</div>` : ''}<div style="color:var(--accent);font-weight:700;margin-top:4px;">${_lines.length ? `Open sheet (${_lines.length} lines)` : 'Open sheet (empty)'}</div></div>`
       : (lot.items || []).map(_lineHtml).join('');
-    const bulkBadge = lot.is_bulk_lot
-      ? `<span style="font-size:10px;font-weight:700;color:var(--amber);background:#f59e0b22;border-radius:6px;padding:2px 6px;">LOT</span> <button class="btn" style="font-size:10px;padding:2px 8px;" onclick="openLotSheet('${lot.id}')">📋 Itemized sheet</button>`
-      : `<button class="btn" style="font-size:10px;padding:2px 8px;" title="Mixed lot: opens an itemized sheet${IS_EDITOR ? '' : ' and sends it to Grok to fill in'}" onclick="flagLotAsBulk('${lot.id}', this)">🏷️ Flag as LOT</button>`;
+    const bulkBadge = `<div style="display:flex;gap:4px;flex-wrap:wrap;">
+      <button class="btn" style="font-size:10px;padding:3px 8px;${lot.is_bulk_lot ? 'background:#f59e0b;border-color:#f59e0b;color:#0b1120;' : ''}" title="${lot.is_bulk_lot ? 'Flagged as LOT. Click to un-flag.' : `Mark as a mixed lot${IS_EDITOR ? '' : ' and send it to Grok to itemize'}`}" onclick="flagLotAsBulk('${lot.id}', this)">🏷️ ${lot.is_bulk_lot ? 'LOT ✓' : 'Flag as LOT'}</button>
+      <button class="btn" style="font-size:10px;padding:3px 8px;" onclick="openLotSheet('${lot.id}')">📋 Open sheet${_lines.length && lot.is_bulk_lot ? ` (${_lines.length})` : ''}</button></div>`;
     const q = encodeURIComponent(searchQueryFor(lot));
     const searchBtns = `<div style="display:flex;gap:4px;margin-top:6px;">
       <a href="https://www.google.com/search?q=${q}" target="_blank" style="flex:1;text-align:center;font-size:10px;font-weight:700;padding:4px 0;border-radius:6px;background:#4285F4;color:#fff;text-decoration:none;">Google</a>
@@ -3282,15 +3282,17 @@ function resumeMetricJobIfAny() {
   } catch(e) { localStorage.removeItem(`auctionMetricJob_${activeSession}`); }
 }
 
+// Flag button only flags / un-flags. Opening the sheet is its own button.
 async function flagLotAsBulk(lotId, btn) {
+  const lot = auctionLotsCache.find(l => l.id === lotId);
+  if (!lot || (IS_EDITOR && lot.is_bulk_lot)) return;
+  const on = !lot.is_bulk_lot;
   btn.disabled = true;
   try {
-    const r = await api('POST', `/api/auction/capture/lots/${lotId}/flag-as-lot`, {});
-    const lot = auctionLotsCache.find(l => l.id === lotId);
-    if (lot) { lot.is_bulk_lot = true; lot.grok_state = r.grok_state; }
-    if (!_typingInAuction()) renderAuctionTable();
-    openLotSheet(lotId);
-    toast(IS_EDITOR ? 'Flagged as LOT' : 'Flagged as LOT and sent to Grok', 'success');
+    const r = await api('POST', `/api/auction/capture/lots/${lotId}/flag-as-lot`, on ? {} : {flag: false});
+    lot.is_bulk_lot = on; lot.grok_state = r.grok_state;
+    toast(!on ? 'LOT flag removed' : IS_EDITOR ? 'Flagged as LOT' : 'Flagged as LOT and sent to Grok', 'success');
+    if (!_typingInAuction()) renderAuctionTable(); else btn.disabled = false;
   } catch(e) { toast('Flag failed: ' + e.message, 'error'); btn.disabled = false; }
 }
 
@@ -3341,7 +3343,10 @@ function _sheetBusy() {
 function openLotSheet(lotId) {
   const lot = auctionLotsCache.find(l => l.id === lotId);
   if (!lot) return;
-  _sheet = {lotId, lot, rows: [], pending: 0, lastSave: 0};
+  // Remember exactly where the page was, so closing puts you back on this lot.
+  const _tr = document.getElementById('lot-row-' + lotId);
+  const back = _sheet ? _sheet.back : {x: window.scrollX, y: window.scrollY, top: _tr ? _tr.getBoundingClientRect().top : null};
+  _sheet = {lotId, lot, rows: [], pending: 0, lastSave: 0, back};
   let o = document.getElementById('lot-sheet');
   if (!o) {
     o = document.createElement('div'); o.id = 'lot-sheet';
@@ -3372,9 +3377,22 @@ function closeLotSheet(fromBack) {
   if (a && a.closest && a.closest('#lot-sheet')) a.blur();   // commits the cell you're in
   const o = document.getElementById('lot-sheet'); if (o) o.remove();
   document.body.style.overflow = document.documentElement.style.overflow = '';
+  const {lotId, back} = _sheet;
   _sheet = null;
   if (fromBack !== true && history.state && history.state.lotSheet) history.back();
   if (!_typingInAuction()) renderAuctionTable();
+  _sheetScrollBack(lotId, back);
+  requestAnimationFrame(() => _sheetScrollBack(lotId, back));
+  setTimeout(() => _sheetScrollBack(lotId, back), 120);   // after the browser's own Back handling
+}
+function _sheetScrollBack(lotId, b) {
+  if (_sheet || _userScrollAt > b.closedAt) return;       // reopened, or you already scrolled on
+  b.closedAt = b.closedAt || Date.now();
+  const tr = document.getElementById('lot-row-' + lotId);
+  const y = tr && b.top !== null ? window.scrollY + tr.getBoundingClientRect().top - b.top : b.y;
+  _guardY = Math.max(0, y);
+  if (Math.abs(window.scrollY - y) > 1 || Math.abs(window.scrollX - b.x) > 1) window.scrollTo(b.x, y);
+  _guardY = window.scrollY;
 }
 function _sheetLoad() {
   _sheet.rows = sheetLines(_sheetLot()).map(it => ({id: it.id, d: Object.assign({}, it), q: Promise.resolve()}));
