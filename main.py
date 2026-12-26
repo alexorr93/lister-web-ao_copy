@@ -72,6 +72,9 @@ _EDITOR_ALLOW = [(m, _ed_re.compile(rx)) for m, rx in [
     ("GET",   r"^/api/auction/capture/sessions/[^/]+/lots$"),
     ("PATCH", r"^/api/auction/capture/lots/[^/]+/values$"),
     ("POST",  r"^/api/auction/capture/lots/[^/]+/grok-state$"),
+    ("POST",  r"^/api/auction/capture/lots/[^/]+/flag-as-lot$"),       # tagged lots only, enforced in the handler
+    ("POST",  r"^/api/auction/capture/lots/[^/]+/items$"),             # tagged lots only, enforced in the handler
+    ("PATCH", r"^/api/auction/capture/lots/[^/]+/items/[^/]+$"),       # tagged lots only, enforced in the handler
 ]]
 
 @app.middleware("http")
@@ -7952,49 +7955,99 @@ def _scrape_all_lot_photos(listing_url: str, lot_title: Optional[str] = None) ->
         print(f"lot photo re-scrape failed for {listing_url}: {e}")
     return urls[:10]
 
-@app.post("/api/auction/capture/lots/{lot_id}/itemize")
-async def itemize_capture_lot(lot_id: str):
-    lot_res = supabase.table("auction_lots").select("*").eq("id", lot_id).single().execute()
-    if not lot_res.data:
-        raise HTTPException(404, "Lot not found")
-    inserted = _itemize_lot_deep(lot_res.data)
-    return {"lot_id": lot_id, "items": inserted}
-
-@app.post("/api/auction/capture/lots/{lot_id}/flag-as-lot")
-def flag_capture_lot_as_bulk(lot_id: str, request: Request):
-    """'This is actually a mixed lot': marks it LOT, then itemizes it from its photos.
-    12/24: used to refuse any lot without a listing_url -- which is every BidSpotter
-    lot -- so it never worked there. The link is now only used to look for extra
-    photos. The flag is saved first and sticks even if the AI step fails. Plain def
-    (threadpool) so the AI call doesn't freeze the app for everyone else."""
+def _sheet_lot(lot_id: str, request: Request) -> dict:
+    """Auth for a lot's itemized sheet: the owner, or Grok on lots tagged for Grok."""
     business_id = require_auth(request)
     if not business_id:
         raise HTTPException(401, "Unauthorized")
-    if get_session_role(request) == "editor":
-        raise HTTPException(403, "Editor login can't flag lots")
-    _owned_lot(lot_id, business_id)
-    lot = supabase.table("auction_lots").select("*").eq("id", lot_id).single().execute().data
-
-    patch = {"is_bulk_lot": True}
-    if lot.get("listing_url"):
-        existing_urls = lot.get("photo_urls") or []
-        found_urls = _scrape_all_lot_photos(lot["listing_url"], lot.get("title"))
-        # On JS-rendered sites the static HTML has no real gallery, so a "successful"
-        # scrape can be just page icons. More than ~6, or fewer than we already have,
-        # means trust the photos captured live instead.
-        if found_urls and len(existing_urls) < len(found_urls) <= 6:
-            patch["photo_urls"] = [
-                _download_and_store_lot_photo(url, lot["session_id"], lot.get("lot_number") or "lot", i) or url
-                for i, url in enumerate(found_urls)]
-    supabase.table("auction_lots").update(patch).eq("id", lot_id).execute()
-    lot.update(patch)
-
-    try:
-        lot["items"] = _itemize_lot_deep(lot)
-        lot["itemized"] = True
-    except Exception as e:
-        lot["itemize_error"] = str(getattr(e, "detail", None) or e)[:300]
+    lot = _owned_lot(lot_id, business_id)
+    if get_session_role(request) == "editor" and not lot.get("grok_state"):
+        raise HTTPException(403, "Grok login can only edit lots tagged for Grok")
     return lot
+
+@app.post("/api/auction/capture/lots/{lot_id}/flag-as-lot")
+async def flag_capture_lot_as_bulk(lot_id: str, request: Request, body: dict = Body(default={})):
+    """12/26: marks a mixed lot as LOT and hands it to Grok (purple + webhook) to fill in
+    its itemized sheet line by line. No AI call here. {"flag": false} (owner) un-flags."""
+    lot = _sheet_lot(lot_id, request)
+    is_owner = get_session_role(request) != "editor"
+    if body.get("flag") is False:
+        if not is_owner:
+            raise HTTPException(403, "Only the owner can un-flag a lot")
+        supabase.table("auction_lots").update({"is_bulk_lot": False}).eq("id", lot_id).execute()
+        return {"ok": True, "is_bulk_lot": False, "grok_state": lot.get("grok_state")}
+    patch = {"is_bulk_lot": True}
+    if is_owner:
+        patch["grok_state"] = "tagged"
+    supabase.table("auction_lots").update(patch).eq("id", lot_id).execute()
+    if is_owner:
+        import asyncio
+        asyncio.create_task(_notify_grok_webhook(lot_id, f"Itemize this LOT line by line in its sheet: {lot.get('title') or ''}".strip()))
+    return {"ok": True, "is_bulk_lot": True, "grok_state": patch.get("grok_state") or lot.get("grok_state")}
+
+# Itemized sheet columns. Money and weight are per unit; the page multiplies by qty.
+_SHEET_FIELDS = {"quantity": "text", "item_name": "text", "part_number": "text",
+                 "resale_value_low": "num", "resale_value_high": "num", "liquidity_rating": "text",
+                 "weight_lbs": "num", "max_bid": "num", "item_description": "text"}
+
+def _sheet_patch(body: dict) -> dict:
+    import math
+    patch = {}
+    for k, v in body.items():
+        kind = _SHEET_FIELDS.get(k)
+        if not kind:
+            raise HTTPException(400, f"Field '{k}' can't be edited here")
+        t = "" if v is None else str(v).strip()
+        if not t:
+            patch[k] = None
+        elif kind == "num":
+            n = t.lower().replace("$", "").replace(",", "").replace("lbs", "").replace("lb", "").strip()
+            try:
+                num = float(n[:-1]) * 1000 if n.endswith("k") else float(n)
+            except ValueError:
+                num = math.nan
+            if not math.isfinite(num):
+                raise HTTPException(400, f"'{t[:40]}' isn't a number")
+            patch[k] = num
+        else:
+            patch[k] = t[:50] if k == "quantity" else t[:1000]
+    return patch
+
+@app.post("/api/auction/capture/lots/{lot_id}/items")
+def add_sheet_rows(lot_id: str, request: Request, body: dict = Body(...)):
+    """Append one or many lines to a lot's itemized sheet."""
+    _sheet_lot(lot_id, request)
+    items = body.get("items")
+    if not isinstance(items, list) or not items or len(items) > 500 or not all(isinstance(i, dict) for i in items):
+        raise HTTPException(400, "items must be a list of 1-500 lines")
+    last = (supabase.table("auction_lot_items").select("sort_order").eq("lot_id", lot_id)
+            .not_.is_("sort_order", "null").order("sort_order", desc=True).limit(1).execute().data or [])
+    nxt = ((last[0].get("sort_order") or 0) if last else 0) + 1
+    # Every row carries every column so a multi-row insert has uniform keys.
+    rows = [{**{k: None for k in _SHEET_FIELDS}, **_sheet_patch(it), "lot_id": lot_id, "sort_order": nxt + i}
+            for i, it in enumerate(items)]
+    data = supabase.table("auction_lot_items").insert(rows).execute().data or []
+    return {"items": sorted(data, key=lambda r: r.get("sort_order") or 0)}
+
+@app.patch("/api/auction/capture/lots/{lot_id}/items/{item_id}")
+def edit_sheet_row(lot_id: str, item_id: str, request: Request, body: dict = Body(...)):
+    _sheet_lot(lot_id, request)
+    patch = _sheet_patch(body)
+    if not patch:
+        raise HTTPException(400, "Nothing to update")
+    res = supabase.table("auction_lot_items").update(patch).eq("id", item_id).eq("lot_id", lot_id).execute()
+    if not res.data:
+        raise HTTPException(404, "That line was deleted")
+    return res.data[0]
+
+@app.delete("/api/auction/capture/lots/{lot_id}/items/{item_id}")
+def delete_sheet_row(lot_id: str, item_id: str, request: Request):
+    """Owner only (not in the editor allowlist)."""
+    _sheet_lot(lot_id, request)
+    if get_session_role(request) == "editor":
+        raise HTTPException(403, "Only the owner can delete lines")
+    supabase.table("auction_lot_items").delete().eq("id", item_id).eq("lot_id", lot_id).execute()
+    return {"ok": True}
 
 @app.post("/api/auction/capture/sessions/{session_id}/itemize-all")
 async def itemize_all_capture_lots(session_id: str):
