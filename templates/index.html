@@ -344,8 +344,10 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet-grid input[data-f="max_bid"] { font-weight:700; }
 #lot-sheet-grid input:focus { box-shadow:inset 0 0 0 2px #3b82f6; background:#111c33; }
 #lot-sheet-grid input.bad { box-shadow:inset 0 0 0 2px #ef4444; }
-#lot-sheet-grid .s { white-space:nowrap; padding:0 6px; min-width:150px; }
-#lot-sheet-grid .s a { display:inline-block; color:#fff; text-decoration:none; font-size:11px; font-weight:700; border-radius:5px; padding:4px 7px; margin-right:4px; }
+#lot-sheet-grid td.p { white-space:nowrap; }
+#lot-sheet-grid td.p input { width:calc(100% - 66px); }
+#lot-sheet-grid .s { display:inline-block; width:62px; padding-left:4px; box-sizing:border-box; }
+#lot-sheet-grid .s a { display:inline-block; color:#fff; text-decoration:none; font-size:11px; font-weight:700; border-radius:5px; padding:4px 0; width:54px; text-align:center; }
 #lot-sheet-grid .x button { background:none; border:none; color:#94a3b8; cursor:pointer; padding:8px; }
 #lot-sheet-grid tfoot td { position:sticky; bottom:0; background:#1a2740; color:#f1f5f9; font-weight:700; padding:9px 8px; white-space:nowrap; }
 tr.lot-starred > td { background: rgba(250, 204, 21, 0.18) !important; }
@@ -619,7 +621,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="owner-only btn" id="deep-filter-btn" onclick="toggleDeepFilter()" title="Show only red-star lots: researched deep, high confidence in your notes"><span style="color:#ef4444;">★</span> Deep</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
-    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Itemized sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. You can paste many rows at once, tab-separated, in that column order.</div>
+    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Itemized sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
     <div id="metric-progress" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <div style="font-size:12px;font-weight:600;color:var(--amber);text-transform:uppercase;letter-spacing:0.06em;" id="metric-progress-label">Running...</div>
@@ -3223,21 +3225,32 @@ async function flagLotAsBulk(lotId, btn) {
 // when you leave it. Price, sell price and weight are per unit; totals multiply by qty.
 function escCell(v) { return (v === null || v === undefined) ? '' : String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 const SHEET_COLS = [
-  ['item_name', 'Item', 250], ['quantity', 'Qty', 50], ['price', 'Price (ea)', 80],
-  ['liquidity_rating', 'Liquidity 1-5', 95], ['sell_price', 'Sell price (ea)', 95],
-  ['max_bid', 'Max to pay (line)', 110], ['part_number', 'Part #', 115],
-  ['weight_lbs', 'Weight lbs (ea)', 95], ['item_description', 'Notes', 150],
+  ['item_name', 'Item', 215], ['quantity', 'Qty', 46],
+  ['google_price', 'Google price', 132], ['ebay_price', 'eBay price', 126], ['sold_price', 'eBay sold price', 122],
+  ['liquidity_rating', 'Liquidity 1-5', 88], ['sell_price', 'Sell price (ea)', 95],
+  ['max_bid', 'Max to pay (line)', 108], ['part_number', 'Part #', 108],
+  ['weight_lbs', 'Lbs (ea)', 62], ['item_description', 'Notes', 180],
 ];
+// Price columns carry their own search button: search, then type what you found beside it.
+const SHEET_SEARCH = {
+  google_price: ['Google', '#4285F4', q => `https://www.google.com/search?q=${q}`],
+  ebay_price: ['eBay', '#e53238', q => `https://www.ebay.com/sch/i.html?_nkw=${q}`],
+  sold_price: ['Sold', '#2e8b57', q => `https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
+};
 // Max to pay = qty x sell price / the multiple Alex wants for that liquidity score (12/26):
-// 5 = 2x, 4 = 2.5x, 3 = 3x, 2 = 10x, 1 = pay nothing. If price is lower than sell price, the
-// lower one is used. No score or no price = no number.
+// 5 = 2x, 4 = 2.5x, 3 = 3x, 2 = 10x, 1 = pay nothing. If sell price is blank it falls back to
+// the eBay sold price, then the cheaper of the Google / eBay prices. No score = no number.
 const SHEET_MULT = {5: 2, 4: 2.5, 3: 3, 2: 10, 1: Infinity};
 function sheetQty(d) { const m = String(d.quantity ?? '').match(/[\d.]+/); return m ? parseFloat(m[0]) || 1 : 1; }
 function _num(v) { const t = String(v ?? '').toLowerCase().replace(/[$,\s]/g, ''); if (!t) return null; const n = t.endsWith('k') ? Number(t.slice(0, -1)) * 1000 : Number(t); return isFinite(n) ? n : null; }
+function sheetSell(d) {
+  const live = [_num(d.google_price), _num(d.ebay_price)].filter(v => v > 0);
+  return [_num(d.sell_price), _num(d.sold_price)].find(v => v > 0) || (live.length ? Math.min(...live) : null);
+}
 function sheetAutoMax(d) {
   const mult = SHEET_MULT[String(d.liquidity_rating ?? '').split('/')[0].trim()];
-  const each = [_num(d.price), _num(d.sell_price)].filter(v => v > 0);
-  return mult && each.length ? Math.round(sheetQty(d) * Math.min(...each) / mult) : null;
+  const each = sheetSell(d);
+  return mult && each ? Math.round(sheetQty(d) * each / mult) : null;
 }
 function _maxHint(d) { const v = sheetAutoMax(d); return v === null ? '' : '$' + v.toLocaleString(); }
 // Captured lots carry one placeholder line that just repeats the title -- not a real line.
@@ -3289,32 +3302,29 @@ function _sheetPad() {  // always leave blank lines at the bottom to type or pas
 // Called after every background data refresh: shows Grok's new lines live, never under your typing.
 function refreshOpenSheet() { if (_sheet && document.getElementById('lot-sheet') && !_sheetBusy()) { _sheetLoad(); _sheetDraw(); } }
 
-function _sheetSearch(d) {
-  const t = (d.part_number || (d.item_name || '').split(/\s+/).slice(0, 8).join(' ')).trim();
-  if (!t) return '';
-  const q = encodeURIComponent(t), a = (u, bg, x) => `<a href="${u}" target="_blank" rel="noopener" style="background:${bg};">${x}</a>`;
-  return a(`https://www.google.com/search?q=${q}`, '#4285F4', 'Google')
-    + a(`https://www.ebay.com/sch/i.html?_nkw=${q}`, '#e53238', 'Active')
-    + a(`https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`, '#2e8b57', 'Sold');
+function _sheetSearch(d, f) {
+  const t = String(d.part_number || String(d.item_name || '').split(/\s+/).slice(0, 8).join(' ')).trim();
+  const [label, bg, url] = SHEET_SEARCH[f];
+  return t ? `<a href="${url(encodeURIComponent(t))}" target="_blank" rel="noopener" style="background:${bg};">${label}</a>` : `<a style="background:#334155;opacity:.5;">${label}</a>`;
 }
 function _sheetRowHtml(r, i) {
   return `<tr data-i="${i}"><td class="n">${i + 1}</td>` + SHEET_COLS.map(([f, label]) =>
-    `<td><input data-f="${f}" value="${escCell(r.d[f])}"${f === 'max_bid' ? ` placeholder="${_maxHint(r.d)}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'liquidity_rating' ? ' inputmode="numeric" title="5 = sells right away, pay up to half (2x) · 4 = 2.5x · 3 = 3x · 2 = 10x · 1 = pay nothing"' : ''} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore></td>${f === 'max_bid' ? `<td class="s">${_sheetSearch(r.d)}</td>` : ''}`).join('')
+    `<td${SHEET_SEARCH[f] ? ' class="p"' : ''}>${SHEET_SEARCH[f] ? `<span class="s" data-s="${f}">${_sheetSearch(r.d, f)}</span>` : ''}<input data-f="${f}" value="${escCell(r.d[f])}"${f === 'max_bid' ? ` placeholder="${_maxHint(r.d)}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'liquidity_rating' ? ' inputmode="numeric" title="5 = sells right away, pay up to half (2x) · 4 = 2.5x · 3 = 3x · 2 = 10x · 1 = pay nothing"' : ''} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore></td>`).join('')
     + `${IS_EDITOR ? '' : `<td class="x">${r.id ? `<button onclick="deleteSheetRow(${i})" title="Delete line">✕</button>` : ''}</td>`}</tr>`;
 }
 function _sheetFoot() {
-  const t = {n: 0, qty: 0, price: 0, sell: 0, max: 0, lbs: 0};
+  const t = {n: 0, qty: 0, google_price: 0, ebay_price: 0, sold_price: 0, sell: 0, max: 0, lbs: 0};
   for (const {id, d} of _sheet.rows) {
     if (!id) continue;
     const q = sheetQty(d);
     t.n++; t.qty += q;
-    t.price += q * (Number(d.price) || 0);
-    t.sell += q * (Number(d.sell_price ?? d.price) || 0);
+    for (const f in SHEET_SEARCH) t[f] += q * (Number(d[f]) || 0);
+    t.sell += q * (sheetSell(d) || 0);
     t.max += d.max_bid != null ? Number(d.max_bid) : (sheetAutoMax(d) || 0);
     t.lbs += q * (Number(d.weight_lbs) || 0);
   }
   const $ = v => v ? '$' + Math.round(v).toLocaleString() : '';
-  return `<td class="n"></td><td>TOTAL (${t.n} line${t.n === 1 ? '' : 's'}, × qty)</td><td>${t.qty || ''}</td><td>${$(t.price)}</td><td></td><td>${$(t.sell)}</td><td>${$(t.max)}</td><td></td><td></td><td>${t.lbs ? Math.round(t.lbs).toLocaleString() + ' lbs' : ''}</td><td></td>${IS_EDITOR ? '' : '<td></td>'}`;
+  return `<td class="n"></td><td>TOTAL (${t.n} line${t.n === 1 ? '' : 's'}, × qty)</td><td>${t.qty || ''}</td><td>${$(t.google_price)}</td><td>${$(t.ebay_price)}</td><td>${$(t.sold_price)}</td><td></td><td>${$(t.sell)}</td><td>${$(t.max)}</td><td></td><td>${t.lbs ? Math.round(t.lbs).toLocaleString() + ' lbs' : ''}</td><td></td>${IS_EDITOR ? '' : '<td></td>'}`;
 }
 function _sheetGrokLabel(st) { return st === 'tagged' ? '🟣 Waiting on Grok' : st === 'actioned' ? '🟡 Grok done · send again' : '🟣 Send to Grok'; }
 function _sheetDraw() {
@@ -3328,7 +3338,7 @@ function _sheetDraw() {
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span>
       <button ${btn} onclick="closeLotSheet()">✕ Close</button></div>
-    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>${f === 'max_bid' ? '<th>Search</th>' : ''}`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
+    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table></div></div>`;
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
 }
@@ -3342,7 +3352,6 @@ function _sheetRepaintRow(sh, r) {
   if (_sheet !== sh) return;
   const i = sh.rows.indexOf(r), tr = document.querySelector(`#lot-sheet-grid tr[data-i="${i}"]`);
   if (!tr) return;
-  tr.querySelector('.s').innerHTML = _sheetSearch(r.d);
   _sheetLiveMax(tr);
   const x = tr.querySelector('.x'); if (x && r.id && !x.innerHTML) x.innerHTML = `<button onclick="deleteSheetRow(${i})" title="Delete line">✕</button>`;
   tr.querySelectorAll('input').forEach(el => { if (el !== document.activeElement && !el.classList.contains('bad')) el.value = r.d[el.dataset.f] ?? ''; });
@@ -3373,6 +3382,7 @@ function _sheetSave(sh, r, patch) {
 function _sheetLiveMax(tr) {
   const d = {}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
   tr.querySelector('input[data-f="max_bid"]').placeholder = _maxHint(d);
+  tr.querySelectorAll('.s').forEach(s => { s.innerHTML = _sheetSearch(d, s.dataset.s); });
 }
 function _sheetGrow() {
   const n = _sheet.rows.length; _sheetPad();
