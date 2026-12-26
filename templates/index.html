@@ -342,6 +342,7 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet .bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--border); }
 #lot-sheet .bar .t { flex:1 1 300px; font-weight:700; font-size:14px; color:var(--text); }
 #lot-sheet .bar a.btn { text-decoration:none; }
+#sheet-add { position:sticky; left:10px; margin:12px 10px 16px; font-size:14px; padding:10px 18px; border-color:#3b82f6; }
 #sheet-status { font-size:12px; min-width:60px; }
 #lot-sheet-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 #toast { z-index:950; }
@@ -3400,7 +3401,7 @@ function _sheetLoad() {
 }
 function _sheetPad() {  // always leave blank lines at the bottom to type or paste into
   const blanks = () => { let n = 0; for (let i = _sheet.rows.length - 1; i >= 0 && !_sheet.rows[i].id && !_sheet.rows[i].busy; i--) n++; return n; };
-  while (blanks() < 5 || _sheet.rows.length < 12) _sheet.rows.push({id: null, d: {}, q: Promise.resolve()});
+  while (blanks() < 5 || _sheet.rows.length < (_sheet.min || 12)) _sheet.rows.push({id: null, d: {}, q: Promise.resolve()});
 }
 // Called after every background data refresh: shows Grok's new lines live, never under your typing.
 function refreshOpenSheet() { if (_sheet && document.getElementById('lot-sheet') && !_sheetBusy()) { _sheetLoad(); _sheetDraw(); } }
@@ -3442,7 +3443,8 @@ function _sheetDraw() {
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
     <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
-      <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table></div></div>`;
+      <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
+      <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
 }
 function _sheetStatus(t, bad) { const e = document.getElementById('sheet-status'); if (e) { e.textContent = t; e.style.color = bad ? 'var(--red)' : 'var(--muted)'; } }
@@ -3486,6 +3488,14 @@ function _sheetLiveMax(tr) {
   const d = {}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
   tr.querySelector('input[data-f="max_bid"]').placeholder = _maxHint(d);
   tr.querySelectorAll('.s').forEach(s => { s.innerHTML = _sheetSearch(d, s.dataset.s); });
+}
+// "+ Add 10 lines": blank lines are never saved until something is typed in them.
+function addSheetLines() {
+  const first = _sheet.rows.length;
+  _sheet.min = first + 10;   // survives background refreshes while the sheet is open
+  _sheetGrow();
+  const el = document.querySelector(`#lot-sheet-grid tr[data-i="${first}"] input`);
+  if (el) { el.scrollIntoView({block: 'center'}); el.focus({preventScroll: true}); }
 }
 function _sheetGrow() {
   const n = _sheet.rows.length; _sheetPad();
