@@ -7656,6 +7656,8 @@ _LOT_VALUE_FIELDS = {
     "liquidity_rating": "text", "liquidity_notes": "text",
     "weight_lbs": "num", "weight_notes": "text",
     "max_bid": "num", "max_bid_notes": "text",
+    # 12/26 direct sales history: score 1-4, what ONE sold for, how many are in the lot
+    "direct_sales_score": "score", "direct_sold_price": "num", "direct_sales_qty": "num",
 }
 
 @app.patch("/api/auction/capture/lots/{lot_id}/values")
@@ -7675,10 +7677,17 @@ async def update_capture_lot_values(lot_id: str, request: Request, body: dict = 
             raise HTTPException(400, f"Field '{k}' can't be edited here")
         if v in (None, ""):
             patch[k] = None
+        elif kind == "score":
+            if str(v).strip() not in ("1", "2", "3", "4"):
+                raise HTTPException(400, "Direct sales is a score from 1 to 4")
+            patch[k] = int(v)
         elif kind == "num":
+            import math
             try:
                 patch[k] = float(str(v).replace("$", "").replace(",", "").strip())
             except ValueError:
+                raise HTTPException(400, f"'{k}' must be a number")
+            if not math.isfinite(patch[k]):
                 raise HTTPException(400, f"'{k}' must be a number")
         else:
             patch[k] = str(v)[:2000]

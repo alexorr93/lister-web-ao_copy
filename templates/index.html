@@ -361,7 +361,16 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet-grid .s a { display:inline-block; color:#fff; text-decoration:none; font-size:11px; font-weight:700; border-radius:5px; padding:4px 0; width:54px; text-align:center; }
 #lot-sheet-grid .x button { background:none; border:none; color:#94a3b8; cursor:pointer; padding:8px; }
 #lot-sheet-grid tfoot td { position:sticky; bottom:0; background:#1a2740; color:#f1f5f9; font-weight:700; padding:9px 8px; white-space:nowrap; }
+/* direct sales score 4 = risk free buy: the whole row goes blue, over the yellow star tint */
+.ds-in { width:100%; box-sizing:border-box; margin:0 0 4px; padding:6px; font-size:12px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:6px; outline:none; }
+.ds-floor { font-size:13px; font-weight:700; color:var(--text); }
+.ds-floor small { display:block; font-size:10px; font-weight:400; color:var(--muted); }
+.rf-flag { margin:5px 0 2px; font-size:11px; color:var(--muted); }
+.rf-flag b { color:var(--text); }
+.rf-flag.on { background:#2563eb; color:#fff; font-weight:800; font-size:12px; border-radius:7px; padding:6px 8px; }
+.rf-flag:empty { display:none; }
 tr.lot-starred > td { background: rgba(250, 204, 21, 0.18) !important; }
+tr.lot-riskfree > td { background:rgba(37,99,235,.42) !important; border-top:3px solid #3b82f6; border-bottom:3px solid #3b82f6; }
 </style>
 </head>
 <body class="{{ 'editor-mode' if is_editor else '' }}">
@@ -636,9 +645,10 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="owner-only btn" id="starred-filter-btn" onclick="toggleStarredFilter()" title="Show only starred lots">⭐ Starred</button>
       <button class="owner-only btn" id="deep-filter-btn" onclick="toggleDeepFilter()" title="Show only red-star lots: researched deep, high confidence in your notes"><span style="color:#ef4444;">★</span> Deep</button>
       <button class="btn" id="lots-filter-btn" onclick="toggleLotsFilter()" title="Show only lots flagged as LOT">🏷️ LOTs</button>
+      <button class="btn" id="risk-filter-btn" onclick="toggleRiskFilter()" title="Show only lots with direct sales score 4">💎 Risk free</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
-    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
+    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. Direct Sales on every lot: score 1 = no sales, 2 = similar items sold but not the exact one, 3 = 1-2 sales of the exact item, 4 = many recent sales of the exact item; then enter what ONE really sold for and the qty in the lot. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each, eBay price each, eBay sold price each, liquidity score 1-5 (5 = sells right away, 1 = nobody wants it), sell price each, max to pay, part #, weight each, notes). Leave max to pay blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
     <div id="metric-progress" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <div style="font-size:12px;font-weight:600;color:var(--amber);text-transform:uppercase;letter-spacing:0.06em;" id="metric-progress-label">Running...</div>
@@ -2734,7 +2744,7 @@ function _paintLotSearch(shown) {
   const days = (auctionSessions || []).filter(s => s.id !== activeSession && auctionLotsBySession[s.id])
     .map(s => [s, auctionLotsBySession[s.id].filter(test).length]).filter(d => d[1])
     .sort((a, b) => String(a[0].name).localeCompare(String(b[0].name), undefined, {numeric: true}));
-  const filters = !IS_EDITOR && (starredOnly || deepOnly || grokDoneOnly) || lotsOnly;
+  const filters = !IS_EDITOR && (starredOnly || deepOnly || grokDoneOnly) || lotsOnly || riskOnly;
   c.innerHTML = `<b>${shown.toLocaleString()} lot${shown === 1 ? '' : 's'}</b> on this day${filters ? ' (other filters are on too)' : ''}`
     + (days.length ? ' · Also on: ' + days.map(([s, n]) => `<button class="btn" onclick="searchGoToDay('${s.id}')">${escCell(String(s.name || 'Untitled').split(' - ')[0])} (${n.toLocaleString()})</button>`).join(' ') : '');
 }
@@ -2801,11 +2811,13 @@ function renderAuctionTable() {
   _paintStarredBtn();
   _paintDeepBtn();
   _paintLotsBtn();
+  _paintRiskBtn();
   let lots = auctionLotsCache;
   if (grokDoneOnly && !IS_EDITOR) lots = lots.filter(l => l.grok_state === 'actioned');
   if (starredOnly && !IS_EDITOR) lots = lots.filter(l => l.is_favorite);
   if (deepOnly && !IS_EDITOR) lots = lots.filter(l => l.is_double_deep);
   if (lotsOnly) lots = lots.filter(l => l.is_bulk_lot);
+  if (riskOnly) lots = lots.filter(isRiskFree);
   if (lotSearch) lots = lots.filter(lotSearchTest(lotSearch));
   _paintLotSearch(lots.length);
   if (lotSortDir) {
@@ -2817,7 +2829,7 @@ function renderAuctionTable() {
     });
   }
   if (!lots.length) {
-    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
+    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : riskOnly && auctionLotsCache.length ? 'No risk free lots (direct sales score 4) match on this day. Click 💎 Risk free to turn that filter off.' : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
     return;
   }
   const money = v => (v === null || v === undefined) ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
@@ -2846,7 +2858,7 @@ function renderAuctionTable() {
     const selectCell = lotSelectMode
       ? `<td><input type="checkbox" ${selectedLotIds.has(lot.id) ? 'checked' : ''} onclick="toggleLotSelect(event,'${lot.id}')"></td>`
       : '';
-    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}">
+    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}${isRiskFree(lot) ? ' lot-riskfree' : ''}">
       ${selectCell}
       <td>${imgHtml}</td>
       <td style="max-width:220px;">
@@ -2863,6 +2875,7 @@ function renderAuctionTable() {
         </div>
         ${lot.current_bid != null ? `<div style="font-size:11px;color:var(--muted);">Bid: $${parseFloat(lot.current_bid).toFixed(2)}</div>` : ''}
         ${_sessCatalogUrl ? `<a href="${_catalogSearchUrl(_sessCatalogUrl, lot.title)}" target="_blank" title="Opens the auction catalog searched for this lot" style="font-size:10px;color:var(--accent);">Catalog ↗</a>` : ''}${lot.listing_url ? `${_sessCatalogUrl ? ' · ' : ''}<a href="${lot.listing_url}" target="_blank" style="font-size:10px;color:var(--accent);">View ↗</a>` : ''}
+        ${riskFlagHtml(lot)}
         <div style="margin-top:4px;">${bulkBadge}</div>
         <div class="owner-only">${searchBtns}</div>
         <div class="lot-grok-toggle" onclick="toggleLotGrok('${lot.id}')" title="Purple = tagged for Grok · Yellow = Grok actioned it">
@@ -2871,6 +2884,7 @@ function renderAuctionTable() {
         </div>
       </td>
       <td style="max-width:200px;font-size:11px;color:var(--text);">${itemsHtml}</td>
+      ${directCell(lot)}
       ${IS_EDITOR ? grokValueCells(lot) : `
       <td style="font-size:11px;">${lot.resale_value_low != null ? `<b>${money(lot.resale_value_low)}–${money(lot.resale_value_high)}</b><div style="color:var(--muted);">${lot.resale_value_notes||''}</div>` : ''}</td>
       <td style="font-size:11px;">${lot.liquidity_rating ? `<b style="text-transform:uppercase;">${lot.liquidity_rating}</b><div style="color:var(--muted);">${lot.liquidity_notes||''}</div>` : ''}</td>
@@ -2976,6 +2990,7 @@ function renderAuctionTable() {
           <th></th>
           <th style="cursor:pointer;user-select:none;" onclick="toggleLotSort()" title="Sort by lot number">Lot${lotSortArrow()}</th>
           <th>Itemization</th>
+          <th title="1 = no sales, 2 = similar only, 3 = 1-2 exact sales, 4 = lots of recent exact sales">Direct Sales</th>
           <th>Resale Value ${metricRunBtn('resale_value')}</th>
           <th>Liquidity ${metricRunBtn('liquidity')}</th>
           <th>Weight ${metricRunBtn('weight')}</th>
@@ -3076,6 +3091,67 @@ window.addEventListener('scroll', () => {
   clearTimeout(_scrollSaveT);
   _scrollSaveT = setTimeout(() => _saveView({session: activeSession, scroll: window.scrollY}), 250);
 });
+
+// ── DIRECT SALES HISTORY (12/26): has this exact item actually sold? Price floor = a % of
+// what it really sold for. Only a 4 (many recent sales of the exact item) is a RISK FREE BUY.
+const DS_LABEL = {1: '1 · No sales', 2: '2 · Similar only', 3: '3 · Exact, 1-2 sold', 4: '4 · Exact, lots sold'};
+const DS_PCT = {4: 0.5, 3: 0.3, 2: 0.25};
+function isRiskFree(l) { return Number(l.direct_sales_score) === 4; }
+function lotFloor(l) {   // whole lot; null = no number yet
+  const pct = DS_PCT[l.direct_sales_score], p = Number(l.direct_sold_price), q = Number(l.direct_sales_qty) || 1;
+  return pct && p > 0 ? Math.round(p * q * pct) : null;
+}
+function _floorHtml(l) {
+  const v = lotFloor(l), s = Number(l.direct_sales_score), q = Number(l.direct_sales_qty) || 1;
+  if (!s) return '';
+  if (s === 1) return '<small>No floor: go by the rest of the analysis</small>';
+  if (v === null) return '<small>Enter what one sold for</small>';
+  return `$${v.toLocaleString()}<small>${DS_PCT[s] * 100}% of $${(Number(l.direct_sold_price) * q).toLocaleString()} sold${q > 1 ? ` (${q} × $${Number(l.direct_sold_price).toLocaleString()})` : ''}</small>`;
+}
+function riskFlagHtml(l) {
+  const v = lotFloor(l), on = isRiskFree(l);
+  const t = on ? `💎 RISK FREE BUY${v === null ? ': needs sold price' : ` up to $${v.toLocaleString()}`}` : v !== null ? `Price floor: <b>$${v.toLocaleString()}</b>` : '';
+  return `<div class="rf-flag${on ? ' on' : ''}" id="lot-rf-${l.id}">${t}</div>`;
+}
+function directCell(l) {
+  const s = Number(l.direct_sales_score) || '';
+  const no = 'autocomplete="off" data-lpignore="true" data-1p-ignore';
+  return `<td style="min-width:140px;">
+        <select class="grok-input ds-in" aria-label="Direct sales score" onchange="saveDirect('${l.id}','direct_sales_score',this)"><option value="">Direct sales?</option>${[1, 2, 3, 4].map(n => `<option value="${n}"${n === s ? ' selected' : ''}>${DS_LABEL[n]}</option>`).join('')}</select>
+        <div style="display:flex;gap:4px;"><input class="grok-input ds-in" style="flex:2;min-width:0;" inputmode="decimal" placeholder="Sold $ each" aria-label="Sold price each" value="${escCell(l.direct_sold_price)}" ${no} onchange="saveDirect('${l.id}','direct_sold_price',this)"><input class="grok-input ds-in" style="flex:1;min-width:0;" inputmode="numeric" placeholder="Qty" aria-label="Quantity" value="${escCell(l.direct_sales_qty)}" ${no} onchange="saveDirect('${l.id}','direct_sales_qty',this)"></div>
+        <div class="ds-floor" id="lot-floor-${l.id}">${_floorHtml(l)}</div></td>`;
+}
+function _paintDirect(l) {
+  const f = document.getElementById('lot-floor-' + l.id), r = document.getElementById('lot-rf-' + l.id), tr = document.getElementById('lot-row-' + l.id);
+  if (f) f.innerHTML = _floorHtml(l);
+  if (r) r.outerHTML = riskFlagHtml(l);
+  if (tr) tr.classList.toggle('lot-riskfree', isRiskFree(l));
+  _paintRiskBtn();
+}
+async function saveDirect(lotId, field, el) {
+  const l = auctionLotsCache.find(x => x.id === lotId);
+  if (!l) return;
+  el.style.borderColor = 'var(--amber)';
+  try {
+    const row = await api('PATCH', `/api/auction/capture/lots/${lotId}/values`, {[field]: el.value});
+    l[field] = row[field] ?? null;
+    el.style.borderColor = 'var(--green)';
+    _paintDirect(l);
+  } catch (e) {
+    el.style.borderColor = 'var(--red)';
+    toast('Not saved: ' + e.message, 'error');
+  }
+}
+let riskOnly = !!_loadView().riskOnly && !IS_EDITOR;
+function toggleRiskFilter() { riskOnly = !riskOnly; _saveView({riskOnly}); renderAuctionTable(); }
+function _paintRiskBtn() {
+  const b = document.getElementById('risk-filter-btn');
+  if (!b) return;
+  const n = auctionLotsCache.filter(isRiskFree).length;
+  b.textContent = `💎 Risk free${n ? ` (${n})` : ''}`;
+  b.style.background = b.style.borderColor = riskOnly ? '#2563eb' : '';
+  b.style.color = riskOnly ? '#fff' : '';
+}
 
 function grokValueCells(lot) {
   const esc = v => (v === null || v === undefined) ? '' : String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
@@ -3346,7 +3422,8 @@ function openLotSheet(lotId) {
   if (!lot) return;
   // Remember exactly where the page was, so closing puts you back on this lot.
   const _tr = document.getElementById('lot-row-' + lotId);
-  const back = _sheet ? _sheet.back : {x: window.scrollX, y: window.scrollY, top: _tr ? _tr.getBoundingClientRect().top : null};
+  const _v = window.visualViewport;
+  const back = _sheet ? _sheet.back : {x: window.scrollX, y: window.scrollY, top: _tr ? _tr.getBoundingClientRect().top : null, scale: _v ? _v.scale : 1};
   _sheet = {lotId, lot, rows: [], pending: 0, lastSave: 0, back};
   let o = document.getElementById('lot-sheet');
   if (!o) {
@@ -3357,8 +3434,16 @@ function openLotSheet(lotId) {
     o.addEventListener('paste', _sheetPaste);
     o.addEventListener('keydown', _sheetKey);
     o.addEventListener('mousedown', e => { if (e.target === o) closeLotSheet(); });  // click outside = close
+    // Keep the page behind still WITHOUT overflow:hidden on the page: that made phones snap a
+    // zoomed-out page back to full zoom, so closing never put you back where you were.
+    const hold = e => {
+      if (e.touches && e.touches.length > 1) return;
+      const s = e.target.closest && e.target.closest('#lot-sheet-scroll');
+      if (!s || (s.scrollHeight <= s.clientHeight && s.scrollWidth <= s.clientWidth)) e.preventDefault();
+    };
+    o.addEventListener('touchmove', hold, {passive: false});
+    o.addEventListener('wheel', hold, {passive: false});
   }
-  document.body.style.overflow = document.documentElement.style.overflow = 'hidden';
   _sheetLoad(); _sheetDraw();
   _sheetFit();
   o.tabIndex = -1; o.focus({preventScroll: true});
@@ -3368,7 +3453,8 @@ function openLotSheet(lotId) {
 function _sheetFit() {
   const o = document.getElementById('lot-sheet'), v = window.visualViewport;
   if (!o || !v) return;
-  Object.assign(o.style, {left: v.offsetLeft + 'px', top: v.offsetTop + 'px', right: 'auto', bottom: 'auto', width: v.width + 'px', height: v.height + 'px'});
+  const z = v.scale < 1 ? 1 / v.scale : 1;   // page zoomed out: keep the sheet itself readable
+  Object.assign(o.style, {zoom: z, left: v.offsetLeft / z + 'px', top: v.offsetTop / z + 'px', right: 'auto', bottom: 'auto', width: v.width / z + 'px', height: v.height / z + 'px'});
 }
 if (window.visualViewport) ['resize', 'scroll'].forEach(e => visualViewport.addEventListener(e, _sheetFit));
 window.addEventListener('popstate', () => { if (_sheet) closeLotSheet(true); });
@@ -3377,18 +3463,33 @@ function closeLotSheet(fromBack) {
   const a = document.activeElement;
   if (a && a.closest && a.closest('#lot-sheet')) a.blur();   // commits the cell you're in
   const o = document.getElementById('lot-sheet'); if (o) o.remove();
-  document.body.style.overflow = document.documentElement.style.overflow = '';
   const {lotId, back} = _sheet;
   _sheet = null;
   if (fromBack !== true && history.state && history.state.lotSheet) history.back();
   if (!_typingInAuction()) renderAuctionTable();
+  // Scrolling inside the sheet isn't scrolling the page: from here only a new touch / wheel counts.
+  _userScrollAt = 0;
+  back.closedAt = Date.now();
+  _restoreZoom(back.scale);
   _sheetScrollBack(lotId, back);
   requestAnimationFrame(() => _sheetScrollBack(lotId, back));
-  setTimeout(() => _sheetScrollBack(lotId, back), 120);   // after the browser's own Back handling
+  [60, 150, 350, 700, 1200].forEach(ms => setTimeout(() => _sheetScrollBack(lotId, back), ms));
+  setTimeout(() => {   // so the server log shows whether it really landed back
+    const tr = document.getElementById('lot-row-' + lotId), v = window.visualViewport;
+    if (!_sheet) _scrollLog(`sheet-closed zoom ${back.scale.toFixed(2)}->${v ? v.scale.toFixed(2) : 1} rowTop ${Math.round(back.top)}->${tr ? Math.round(tr.getBoundingClientRect().top) : 'gone'}${_userScrollAt > back.closedAt ? ' (you scrolled)' : ''}`, back.y, window.scrollY);
+  }, 1500);
+}
+// Typing in a cell can make a phone zoom in. Pin the zoom you had for a moment, then release it.
+function _restoreZoom(scale) {
+  const v = window.visualViewport, m = document.querySelector('meta[name="viewport"]');
+  if (!v || !m || Math.abs(v.scale - scale) < 0.02) return;
+  const orig = m.dataset.orig || (m.dataset.orig = m.content);
+  m.content = `width=device-width, initial-scale=${scale}, minimum-scale=${scale}, maximum-scale=${scale}`;
+  // release without an initial-scale: repeating it would snap the page straight back to 100%
+  setTimeout(() => { m.content = orig.replace(/initial-scale=[\d.]+,?\s*/, ''); }, 400);
 }
 function _sheetScrollBack(lotId, b) {
   if (_sheet || _userScrollAt > b.closedAt) return;       // reopened, or you already scrolled on
-  b.closedAt = b.closedAt || Date.now();
   const tr = document.getElementById('lot-row-' + lotId);
   const y = tr && b.top !== null ? window.scrollY + tr.getBoundingClientRect().top - b.top : b.y;
   _guardY = Math.max(0, y);
