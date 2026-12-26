@@ -7985,10 +7985,11 @@ async def flag_capture_lot_as_bulk(lot_id: str, request: Request, body: dict = B
         asyncio.create_task(_notify_grok_webhook(lot_id, f"Itemize this LOT line by line in its sheet: {lot.get('title') or ''}".strip()))
     return {"ok": True, "is_bulk_lot": True, "grok_state": patch.get("grok_state") or lot.get("grok_state")}
 
-# Itemized sheet columns. Money and weight are per unit; the page multiplies by qty.
-_SHEET_FIELDS = {"quantity": "text", "item_name": "text", "part_number": "text",
-                 "resale_value_low": "num", "resale_value_high": "num", "liquidity_rating": "text",
-                 "weight_lbs": "num", "max_bid": "num", "item_description": "text"}
+# Itemized sheet columns. price / sell_price / weight are per unit. max_bid is for the whole
+# line and only holds a typed-in override; blank = the page calculates it (see sheetAutoMax).
+_SHEET_FIELDS = {"item_name": "text", "quantity": "text", "price": "num", "liquidity_rating": "text",
+                 "sell_price": "num", "max_bid": "num", "part_number": "text", "weight_lbs": "num",
+                 "item_description": "text"}
 
 def _sheet_patch(body: dict) -> dict:
     import math
