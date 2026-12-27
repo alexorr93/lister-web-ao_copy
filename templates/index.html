@@ -3521,18 +3521,24 @@ function lineCalc(d) {
   else out[v.unproven ? 'unproven' : 'proven'] = ['$' + Math.round(v.total).toLocaleString(), `${q} × ${$(v.each)}${s ? '' : ', not scored'}`, v.unproven ? 'up' : ''];
   return out;
 }
-// Biggest dollars on top so you see what drives the lot. Click a header to sort by it, # for the
-// original order. Grok always gets the original order.
-let _sheetSort = IS_EDITOR ? null : 'max_bid';
+// Biggest dollars on top so you see what drives the lot. Click any header to sort by it, again to
+// flip it, # for the original order. Empty cells stay at the bottom. Grok always gets the original order.
+let _sheetSort = IS_EDITOR ? null : 'max_bid', _sheetAsc = false;
+const SHEET_TEXT = ['item_name', 'part_number', 'item_description'];  // A to Z first; numbers go biggest first
 function _sortVal(d, f) {
   const v = lineSell(d);
   return f === 'risk' ? lineRisk(d) : f === 'max_bid' ? (_num(d.max_bid) ?? asBid(lineFloor(d) || 0)) : f === 'proven' ? (v && !v.unproven ? v.total : 0) : f === 'unproven' ? (v && v.unproven ? v.total : 0)
-    : f === 'quantity' ? sheetQty(d) : _num(d[f]) || 0;
+    : f === 'quantity' ? sheetQty(d) : SHEET_TEXT.includes(f) ? String(d[f] ?? '').trim() : _num(d[f]) || 0;
 }
-const SHEET_SORTS = ['quantity', 'sold_price', 'direct_sales_score', 'risk', 'max_bid', 'proven', 'unproven'];
+function _sortCmp(a, b) {
+  const x = _sortVal(a.d, _sheetSort), y = _sortVal(b.d, _sheetSort);
+  if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1);   // empty cells last, whichever way it's sorted
+  return (typeof x === 'string' ? x.localeCompare(y, undefined, {numeric: true, sensitivity: 'base'}) : x - y) * (_sheetAsc ? 1 : -1);
+}
 function sortSheet(f) {
   if (_sheet.pending > 0) return;
   const a = document.activeElement; if (a && a.closest && a.closest('#lot-sheet-grid') && a.tagName === 'INPUT') { a.blur(); if (_sheet.pending > 0) return; }
+  _sheetAsc = f && f === _sheetSort ? !_sheetAsc : SHEET_TEXT.includes(f);
   _sheetSort = f; _sheetLoad(); _sheetDraw(); document.getElementById('lot-sheet-scroll').scrollTop = 0;
 }
 // Captured lots carry one placeholder line that just repeats the title -- not a real line.
@@ -3628,7 +3634,7 @@ function _sheetScrollBack(lotId, b) {
 }
 function _sheetLoad() {
   _sheet.rows = sheetLines(_sheetLot()).map(it => ({id: it.id, d: Object.assign({}, it), q: Promise.resolve()}));
-  if (_sheetSort) _sheet.rows.sort((a, b) => _sortVal(b.d, _sheetSort) - _sortVal(a.d, _sheetSort));   // ties keep their order
+  if (_sheetSort) _sheet.rows.sort(_sortCmp);   // ties keep their order
   _sheetPad();
 }
 function _sheetPad() {  // always leave blank lines at the bottom to type or paste into
@@ -3680,8 +3686,8 @@ function _sheetDraw() {
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
-    <div class="ds-key"><table><tr><th>Score</th><th>What it means</th><th>Risk Free</th><th>Floor</th></tr>${[[4, 'exact item, 2+ recent sales, and a lower price brings new buyers'], [3, 'exact item, 2+ recent sales'], [2, 'exact item sold, but once or over 90 days ago'], [1, 'exact item never sold: uses the lowest price found anywhere']].map(([n, t]) => `<tr><td><b>${n}</b></td><td>${t}</td><td>${RF_PCT[n] ? RF_PCT[n] * 100 + '%' : '–'}</td><td>${Math.round(DS_PCT[n] * 100)}%</td></tr>`).join('')}</table><div>Each buy price = % × qty × price, less the ${Math.round(BUYER_PREMIUM * 100)}% premium. Risk Free uses the lowest sold price.${IS_EDITOR ? '' : ' Click a column name to sort by it, # for the original order.'}</div></div>
-    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n"${IS_EDITOR ? '' : ' onclick="sortSheet(null)" style="cursor:pointer;" title="Original order"'}>#</th>${SHEET_COLS.map(([f, l, w, k]) => { const so = !IS_EDITOR && SHEET_SORTS.includes(f); return `<th class="${k || ''}${f === 'item_name' ? ' it' : ''}${so ? ' so' : ''}" style="min-width:${w}px;"${so ? ` onclick="sortSheet('${f}')"` : ''}>${l}${so && _sheetSort === f ? ' ▼' : ''}</th>`; }).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
+    <div class="ds-key"><table><tr><th>Score</th><th>What it means</th><th>Risk Free</th><th>Floor</th></tr>${[[4, 'exact item, 2+ recent sales, and a lower price brings new buyers'], [3, 'exact item, 2+ recent sales'], [2, 'exact item sold, but once or over 90 days ago'], [1, 'exact item never sold: uses the lowest price found anywhere']].map(([n, t]) => `<tr><td><b>${n}</b></td><td>${t}</td><td>${RF_PCT[n] ? RF_PCT[n] * 100 + '%' : '–'}</td><td>${Math.round(DS_PCT[n] * 100)}%</td></tr>`).join('')}</table><div>Each buy price = % × qty × price, less the ${Math.round(BUYER_PREMIUM * 100)}% premium. Risk Free uses the lowest sold price.${IS_EDITOR ? '' : ' Click any column name to sort by it, again to flip it, # for the original order.'}</div></div>
+    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n"${IS_EDITOR ? '' : ' onclick="sortSheet(null)" style="cursor:pointer;" title="Original order"'}>#</th>${SHEET_COLS.map(([f, l, w, k]) => { const so = !IS_EDITOR; return `<th class="${k || ''}${f === 'item_name' ? ' it' : ''}${so ? ' so' : ''}" style="min-width:${w}px;"${so ? ` onclick="sortSheet('${f}')"` : ''}>${l}${so && _sheetSort === f ? (_sheetAsc ? ' ▲' : ' ▼') : ''}</th>`; }).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
       <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
