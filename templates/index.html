@@ -273,6 +273,11 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 .qty-btn.plus  { color: var(--green); }
 .qty-btn:hover { background: var(--border); }
 .qty-num { min-width: 16px; text-align: center; font-size: 11px; font-weight: 700; color: var(--text); border-left: 1px solid var(--border); border-right: 1px solid var(--border); height: 20px; line-height: 20px; padding: 0 4px; }
+.real-row { background: #3b2a05; border-color: #f59e0b; }
+.real-row .real-lbl { padding: 0 5px; height: 20px; line-height: 20px; background: #f59e0b; color: #1a1200; font-size: 9px; font-weight: 900; letter-spacing: .4px; }
+.real-row .qty-btn.minus, .real-row .qty-btn.plus { color: #fbbf24; }
+.real-row .qty-num { color: #fde68a; border-color: #92400e; cursor: pointer; padding: 0 3px; }
+.real-row.unset { opacity: .6; }
 .tile-rescan { padding: 4px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tile-rescan:hover { color: var(--text); background: var(--border); }
 
@@ -346,7 +351,7 @@ select.field-input { background: #fff; color: #0f172a; }
 /* Editor login (10/6): rendered server-side so publish/settings controls never
    appear at all, not even for a split second. Server also refuses those calls. */
 .editor-mode [onclick]:not([onclick^="handleTileClick"]):not([onclick^="handlePhotoClick"]):not([onclick^="closeModal"]):not([onclick^="saveModal"]):not([onclick^="toggleModalDesc"]):not([onclick^="toggleTodayFilter"]):not([onclick*="toggleGrok"]):not([onclick="event.stopPropagation()"]):not([onclick*="toggleModalImgZoom"]):not([onclick*="stepModalPhoto"]):not([onclick*="cyclePhoto"]):not([onclick^="if(event.target===this)"]){display:none!important}
-.editor-mode a[href*="google.com"],.editor-mode .tile-check,.editor-mode input[type="checkbox"],.editor-mode .tile-rescan,.editor-mode .make-main-btn,.editor-mode .delete-photo-btn,.editor-mode .tile-done-toggle,.editor-mode .tile-trash-toggle{display:none!important}
+.editor-mode a[href*="google.com"],.editor-mode .tile-check,.editor-mode input[type="checkbox"],.editor-mode .tile-rescan,.editor-mode .real-row,.editor-mode .make-main-btn,.editor-mode .delete-photo-btn,.editor-mode .tile-done-toggle,.editor-mode .tile-trash-toggle{display:none!important}
 .editor-mode .nav-btn:not(.nav-intake){display:none!important}
 .editor-mode #tab-upload,.editor-mode #tab-fastscan,.editor-mode #tab-auction,.editor-mode #tab-settings{display:none!important}
 .editor-mode #tab-intake{display:block!important}
@@ -811,9 +816,6 @@ select.field-input { background: #fff; color: #0f172a; }
       <div class="modal-meta" id="modal-meta"></div>
       <div class="modal-price" id="modal-price"></div>
       <div class="modal-refs" id="modal-refs"></div>
-      <button class="btn" id="modal-ask-chatgpt-btn" onclick="askChatGpt()" oncontextmenu="event.preventDefault();askChatGpt(true)" title="Sends this item's photos and title to ChatGPT: reads title/MPN off the photos, then searches the live market for a price. Right-click to give it a clue first." style="width:100%;margin-bottom:10px;color:#6ee7b7;border-color:#059669;">💬 Ask ChatGPT</button>
-      <div id="modal-ask-chatgpt-status" style="display:none;font-size:12px;color:var(--muted);margin-bottom:10px;"></div>
-      <div id="modal-ask-chatgpt-result" style="display:none;font-size:12px;line-height:1.5;color:var(--text);background:#161925;border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:14px;"></div>
       <div class="modal-fields">
         <div>
           <div class="field-label">Title</div>
@@ -933,7 +935,6 @@ let dirtyCats     = {}; // id -> unsaved category text
 let dirtyBrands   = {}; // id -> unsaved brand text
 let dirtyLotSkus  = {}; // id -> unsaved (possibly invalid, not-yet-saved) lot SKU text
 let dirtyMpns     = {}; // id -> unsaved MPN text (motors items only)
-let askChatGptInFlight = new Set(); // id -> Ask ChatGPT request currently running, so the ~10s background poll re-render doesn't clobber the ⏳ state mid-request (same class of bug as the mutation-epoch guard elsewhere)
 // Lot SKUs are rendered into the page server-side (inline_lot_skus_json) so the
 // Upload / Fast Scan lot dropdown is filled the instant the page opens.
 const INLINE_LOT_SKUS = {{ inline_lot_skus_json | default('null') | safe }};
@@ -1621,7 +1622,12 @@ function renderTiles() {
           <div class="qty-num" id="qty-${l.id}">${qty}</div>
           <button class="qty-btn plus" onclick="changeQty('${l.id}',1)">+</button>
         </div>
-        <button class="tile-rescan" id="tile-chatgpt-${l.id}" style="color:#6ee7b7;border-color:#059669;" title="Ask ChatGPT: reads title/MPN off the photos and fills in a market price. Right-click to give it a clue first." ${askChatGptInFlight.has(String(l.id)) ? 'disabled' : ''} onclick="event.stopPropagation();askChatGptTile('${l.id}')" oncontextmenu="event.preventDefault();event.stopPropagation();askChatGptTile('${l.id}',true)">${askChatGptInFlight.has(String(l.id)) ? '⏳' : '💬'}</button>
+        <div class="qty-row real-row${l.real_quantity == null ? ' unset' : ''}" id="realrow-${l.id}" onclick="event.stopPropagation()" title="REAL quantity: how many you actually have on the shelf. Never sent to eBay or Shopify. Click the number to type it.">
+          <span class="real-lbl">REAL</span>
+          <button class="qty-btn minus" onclick="changeRealQty('${l.id}',-1)">−</button>
+          <div class="qty-num" id="realqty-${l.id}" onclick="typeRealQty('${l.id}')">${l.real_quantity ?? '?'}</div>
+          <button class="qty-btn plus" onclick="changeRealQty('${l.id}',1)">+</button>
+        </div>
         <button class="tile-rescan" onclick="rescanItem('${l.id}')">🔄</button>
         <button class="tile-rescan" style="color:var(--red);border-color:#991b1b;" onclick="deleteItem('${l.id}')">✕</button>
         <div class="tile-trash-toggle" onclick="event.stopPropagation();toggleTrash('${l.id}')" title="Red = throw this item away">
@@ -2510,6 +2516,44 @@ async function changeQty(id, delta) {
   catch(e) { toast('Failed to update quantity', 'error'); }
 }
 
+// REAL quantity (12/27): true on-hand count, separate from the listed quantity.
+// Saved on listings.real_quantity; DB triggers copy it to
+// ebay_listing_status.real_quantity once the item is live. Never sent to eBay/Shopify.
+async function setRealQty(id, val) {
+  const l = listings.find(x => String(x.id) === String(id));
+  if (!l) return;
+  const before = l.real_quantity ?? null;
+  const paint = () => {
+    const el = document.getElementById('realqty-' + id);
+    if (el) el.textContent = l.real_quantity ?? '?';
+    document.getElementById('realrow-' + id)?.classList.toggle('unset', l.real_quantity == null);
+  };
+  l.real_quantity = val;
+  listingsMutationEpoch++;
+  paint();
+  try { await api('PATCH', `/api/listings/${id}`, {field:'real_quantity', value:val}); }
+  catch(e) {
+    if (l.real_quantity === val) { l.real_quantity = before; paint(); }
+    toast('Failed to save real quantity', 'error');
+  }
+}
+function changeRealQty(id, delta) {
+  const l = listings.find(x => String(x.id) === String(id));
+  if (!l) return;
+  // First press starts from the listed quantity.
+  const cur = l.real_quantity ?? (quantities[String(id)] ?? l.quantity ?? 1);
+  setRealQty(id, Math.max(0, cur + delta));
+}
+function typeRealQty(id) {
+  const l = listings.find(x => String(x.id) === String(id));
+  if (!l) return;
+  const v = window.prompt('Real quantity on hand (blank to clear):', l.real_quantity ?? '');
+  if (v === null) return;
+  if (v.trim() === '') return setRealQty(id, null);
+  if (!/^\d{1,6}$/.test(v.trim())) return toast('Enter a whole number', 'error');
+  setRealQty(id, parseInt(v.trim(), 10));
+}
+
 async function rescanItem(id) {
   try {
     await api('POST', `/api/listings/${id}/rescan`);
@@ -2757,8 +2801,6 @@ function openModal(id) {
   document.getElementById('modal-mpn-input').value = (l.ebay_mpn_is_fallback ? '' : (l.ebay_mpn || l.mpn || guessMpn(l.title || '', l.brand || guessBrand(l.title || ''))));
   document.getElementById('modal-mpn-warn').style.display = needsMpnAttention(l) ? 'block' : 'none';
   document.getElementById('modal-mpn-flag').style.display = needsMpnAttention(l) ? 'block' : 'none';
-  document.getElementById('modal-ask-chatgpt-status').style.display = 'none';
-  document.getElementById('modal-ask-chatgpt-result').style.display = 'none';
   document.getElementById('modal-shipping-policy-select').value = l.ebay_fulfillment_policy_id || '';
   document.getElementById('modal-price-input').value = l.price.toFixed(2);
   document.getElementById('modal-cond-input').value  = l.condition || 'used';
@@ -3040,147 +3082,6 @@ async function findMpn() {
 
 function escapeHtml(s) {
   return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-async function askChatGpt(withHint) {
-  if (!modalItemId) return;
-  let hint = '';
-  if (withHint) {
-    hint = window.prompt('Give ChatGPT a clue about this item (e.g. brand, what it fits, a label you can read):', '');
-    if (hint === null) return; // cancelled
-  }
-  const btn = document.getElementById('modal-ask-chatgpt-btn');
-  const statusEl = document.getElementById('modal-ask-chatgpt-status');
-  const resultEl = document.getElementById('modal-ask-chatgpt-result');
-  btn.disabled = true;
-  btn.textContent = '💬 Asking...';
-  resultEl.style.display = 'none';
-  statusEl.style.display = 'block';
-  statusEl.textContent = 'Reading the photos and searching current sold/asking prices...';
-  try {
-    const r = await api('POST', `/api/listings/${modalItemId}/ask-chatgpt`, {hint: hint});
-    statusEl.style.display = 'none';
-    let filled = [];
-    if (r.title) {
-      document.getElementById('modal-title-input').value = r.title;
-      filled.push('title');
-    }
-    if (r.mpn) {
-      document.getElementById('modal-mpn-input').value = r.mpn;
-      const warnEl = document.getElementById('modal-mpn-warn');
-      if (warnEl) warnEl.style.display = 'none';
-      filled.push('MPN');
-    }
-    if (r.price_value != null) {
-      document.getElementById('modal-price-input').value = r.price_value;
-      filled.push('price');
-    }
-    if (filled.length) modalDirty = true;
-    let html = '';
-    if (filled.length) html += `<div style="margin-bottom:6px;color:#6ee7b7;">Filled in: ${filled.join(', ')}</div>`;
-    if (r.title) html += `<div style="margin-bottom:6px;"><b>Title:</b> ${escapeHtml(r.title)}</div>`;
-    if (r.mpn) html += `<div style="margin-bottom:6px;"><b>MPN:</b> ${escapeHtml(r.mpn)}</div>`;
-    if (r.brand) html += `<div style="margin-bottom:6px;"><b>Brand:</b> ${escapeHtml(r.brand)}</div>`;
-    if (r.id_error) html += `<div style="margin-bottom:6px;color:#f87171;">Photo ID: ${escapeHtml(r.id_error)}</div>`;
-    html += `<div style="margin-top:8px;"><b>Market/price:</b><br>${escapeHtml(r.price_text || r.price_error || 'No live pricing found.')}</div>`;
-    if (r.sources && r.sources.length) {
-      html += '<div style="margin-top:8px;">' + r.sources.map(s =>
-        `<a href="${s.url}" target="_blank" rel="noopener" style="color:#38bdf8;display:block;font-size:11px;">${escapeHtml(s.title || s.url)}</a>`
-      ).join('') + '</div>';
-    }
-    resultEl.innerHTML = html;
-    resultEl.style.display = 'block';
-  } catch(e) {
-    statusEl.textContent = `Failed: ${e.message}`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '💬 Ask ChatGPT';
-  }
-}
-
-async function askChatGptTile(id, withHint) {
-  let hint = '';
-  if (withHint) {
-    hint = window.prompt('Give ChatGPT a clue about this item (e.g. brand, what it fits, a label you can read):', '');
-    if (hint === null) return; // cancelled
-  }
-  askChatGptInFlight.add(String(id));
-  const btn = document.getElementById('tile-chatgpt-' + id);
-  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
-  try {
-    const r = await api('POST', `/api/listings/${id}/ask-chatgpt`, {hint: hint});
-    const l = listings.find(function(x) { return String(x.id) === String(id); });
-    const currentTitle = (l && l.title) || '';
-
-    // BUG FIX: a wrong photo-ID guess (e.g. calling a confirmed Peterbilt/PACCAR
-    // part "Ford") used to overwrite a correct existing title with zero warning
-    // or confirmation. Now: if there's already a real title on this item and
-    // ChatGPT's guess actually differs from it, ask before replacing it.
-    let applyTitle = true;
-    if (r.title && currentTitle && currentTitle !== r.title) {
-      applyTitle = confirm(
-        `ChatGPT suggests replacing the title:\n\n"${currentTitle}"\n\nwith:\n\n"${r.title}"\n\nApply this?`
-      );
-    }
-
-    const failed = [];
-    let filled = [];
-
-    if (r.title && applyTitle) {
-      const titleEl = document.querySelector('.tile-title-input[data-id="' + id + '"]');
-      if (titleEl) {
-        titleEl.value = r.title;
-        titleEl.style.height = 'auto';
-        titleEl.style.height = titleEl.scrollHeight + 'px';
-      }
-      const ok = await updateField(id, 'title', r.title);
-      if (ok) { delete dirtyTitles[id]; if (l) l.title = r.title; filled.push('title'); }
-      else failed.push('title');
-    }
-    if (r.mpn) {
-      const mpnEl = document.querySelector('.tile-mpn-input[data-id="' + id + '"]');
-      if (mpnEl) mpnEl.value = r.mpn;
-      // BUG FIX: this was PATCHing the 'mpn' column, but the tile's MPN field
-      // (and everything downstream: publish, needsMpnAttention, etc.) reads
-      // ebay_mpn -- same column the tile's own blur handler saves to. The
-      // fill looked like it worked (value appeared, save returned 200) but
-      // was invisible on next load and never actually usable.
-      const ok = await updateField(id, 'ebay_mpn', r.mpn);
-      if (ok) { delete dirtyMpns[id]; if (l) l.ebay_mpn = r.mpn; filled.push('MPN'); }
-      else failed.push('MPN');
-    }
-    if (r.brand) {
-      const brandEl = document.querySelector('.tile-brand-input[data-id="' + id + '"]');
-      if (brandEl) brandEl.value = r.brand;
-      const ok = await updateField(id, 'brand', r.brand);
-      if (ok) { delete dirtyBrands[id]; if (l) l.brand = r.brand; filled.push('brand'); }
-      else failed.push('brand');
-    }
-    if (r.price_value != null) {
-      const priceEl = document.querySelector('.tile-price-input[data-id="' + id + '"]');
-      if (priceEl) priceEl.value = r.price_value;
-      const ok = await updateField(id, 'price', r.price_value);
-      if (ok) { delete dirtyPrices[id]; if (l) l.price = r.price_value; filled.push('price'); }
-      else failed.push('price');
-    }
-
-    // BUG FIX: previously ONLY alerted when literally nothing usable came back
-    // at all -- a save that ran, returned 200, but silently failed to persist
-    // (or a title the user declined via the new confirm above) looked
-    // identical to the button doing nothing. Now every outcome is visible.
-    if (failed.length) {
-      alert('Ask ChatGPT: got a result but failed to save: ' + failed.join(', ') + '. Try again.');
-    } else if (!filled.length) {
-      alert('Ask ChatGPT: ' + (r.id_error || r.price_error || 'nothing usable came back'));
-    } else {
-      toast('💬 Ask ChatGPT updated: ' + filled.join(', '));
-    }
-  } catch(e) {
-    alert('Ask ChatGPT failed: ' + e.message);
-  } finally {
-    askChatGptInFlight.delete(String(id));
-    if (btn) { btn.disabled = false; btn.textContent = '💬'; }
-  }
 }
 
 // itemId -> array of every category_id already tried this session (modal Auto-pick AND
