@@ -8023,7 +8023,7 @@ def _sheet_patch(body: dict) -> dict:
             patch[k] = num
         elif kind == "score":
             if t not in ("1", "2", "3", "4"):
-                raise HTTPException(400, "Direct sales is a score from 1 to 4 (4 = exact item, many recent eBay sales)")
+                raise HTTPException(400, "Direct sales is a score from 1 to 4 (4 = 2+ recent exact sales and elastic)")
             patch[k] = int(t)
         elif k == "liquidity_rating":
             score = t.split("/")[0].strip()
