@@ -3128,12 +3128,12 @@ function lineFloor(d) {
   const pct = DS_PCT[d.direct_sales_score], p = lineValue(d);
   return pct && p > 0 ? Math.round(sheetQty(d) * p * pct) : null;
 }
-// Risk Free, one line, all-in, at the LOWEST sold price. The score alone decides, no sales count
-// needed: a 4 counts up to 4 units at 50%, a 3 up to 2 units at 25%, 2s and 1s count nothing.
-const RF_PCT = {4: 0.5, 3: 0.25}, RF_UNITS = {4: 4, 3: 2};
+// Risk Free, one line, all-in: full qty x the LOWEST sold price x 50/25% for a 4/3. 2s and 1s
+// count nothing. The score alone decides: no unit limit, the % already covers what won't sell.
+const RF_PCT = {4: 0.5, 3: 0.25};
 function lineRisk(d) {
-  const s = d.direct_sales_score, pct = RF_PCT[s], prices = [_num(d.sold_low), _num(d.sold_price)].filter(v => v > 0);
-  return pct && prices.length ? Math.min(sheetQty(d), RF_UNITS[s]) * Math.min(...prices) * pct : 0;
+  const pct = RF_PCT[d.direct_sales_score], prices = [_num(d.sold_low), _num(d.sold_price)].filter(v => v > 0);
+  return pct && prices.length ? sheetQty(d) * Math.min(...prices) * pct : 0;
 }
 function sheetRoll(l) {   // a LOT's numbers, added up from its itemized sheet
   if (!l.is_bulk_lot) return null;
@@ -3627,7 +3627,7 @@ function _sheetDraw() {
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
-    <div class="ds-key"><b>4</b> = 2+ recent exact sales <b>and elastic</b> (cut the price, new buyers show up) · <b>3</b> = 2+ recent exact sales · <b>2</b> = exact item sold, but once or over 90 days ago · <b>1</b> = exact item never sold. <b>Max bid</b> = 50 / 30 / 25 / 15%, less ${BUYER_PREMIUM * 100}% premium. A 1 needs a Google (dealer) price or a sell price to count, and uses the lowest. <b>Risk Free</b> = 4s at 50% for up to 4 units, 3s at 25% for up to 2 units.</div>
+    <div class="ds-key"><b>4</b> = 2+ recent exact sales <b>and elastic</b> (cut the price, new buyers show up) · <b>3</b> = 2+ recent exact sales · <b>2</b> = exact item sold, but once or over 90 days ago · <b>1</b> = exact item never sold. <b>Max bid</b> = 50 / 30 / 25 / 15%, less ${BUYER_PREMIUM * 100}% premium. A 1 needs a Google (dealer) price or a sell price to count, and uses the lowest. <b>Risk Free</b> = all 4s at 50% and all 3s at 25%, at the lowest sold price.</div>
     <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
       <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
