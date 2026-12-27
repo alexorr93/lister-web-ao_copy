@@ -5445,8 +5445,6 @@ async def set_claude_state(item_id: str, body: dict = Body(...), request: Reques
     if get_session_role(request) == "editor":
         raise HTTPException(403, "Owner only")
     on = bool(body.get("on"))
-    if on and not (os.environ.get("CLAUDE_FIRE_URL", "").strip() and os.environ.get("CLAUDE_FIRE_TOKEN", "").strip()):
-        raise HTTPException(503, "Claude isn't connected yet (CLAUDE_FIRE_URL / CLAUDE_FIRE_TOKEN not set in Railway)")
     from datetime import datetime, timezone
     patch = {"claude_state": "tagged" if on else None, "claude_note": None, "claude_at": datetime.now(timezone.utc).isoformat()}
     def _save():
@@ -5457,7 +5455,8 @@ async def set_claude_state(item_id: str, body: dict = Body(...), request: Reques
             raise HTTPException(409, "This card is already live, so Claude can't edit it")
         supabase.table("listings").update(patch).eq("id", item_id).eq("business_id", business_id).execute()
     await asyncio.to_thread(_save)
-    if on:
+    # Without the fire URL/token the tag just waits: the hourly scheduled task picks it up.
+    if on and os.environ.get("CLAUDE_FIRE_URL", "").strip() and os.environ.get("CLAUDE_FIRE_TOKEN", "").strip():
         # Tag ten cards in a row = one ping, sent once you've stopped tagging for 8 seconds.
         old = _claude_ping_tasks.get(business_id)
         if old and not old.done():
