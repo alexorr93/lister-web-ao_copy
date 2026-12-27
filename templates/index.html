@@ -662,7 +662,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="owner-only btn" id="starred-filter-btn" onclick="toggleStarredFilter()" title="Show only starred lots">⭐ Starred</button>
       <button class="owner-only btn" id="deep-filter-btn" onclick="toggleDeepFilter()" title="Show only red-star lots: researched deep, high confidence in your notes"><span style="color:#ef4444;">★</span> Deep</button>
       <button class="btn" id="lots-filter-btn" onclick="toggleLotsFilter()" title="Show only lots flagged as LOT">🏷️ LOTs</button>
-      <button class="btn" id="risk-filter-btn" onclick="toggleRiskFilter()" title="Show only lots with direct sales score 4">💎 Risk free</button>
+      <button class="btn" id="risk-filter-btn" onclick="toggleRiskFilter()" title="Show only the blue lots: ones with a Risk Free number">💎 Risk free</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
     <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. <b>How to check sales, on every line, in this order:</b> (1) Open EVERY active eBay listing for the exact part, not just the search page, and read the "X sold" count next to the quantity. It shows without signing in. Any number there means the exact part HAS sold, so it can't be a 1. (2) Date those sales: buyer feedback on that listing marked "Past month" is a recent sale. Click "View all revisions" at the bottom: if the oldest revision is over 90 days old, the listing is too, so its sold count may include old sales. A recent oldest revision does NOT prove the listing is new. If you can't date the sales, treat them as not recent. (3) Try the eBay sold search last. If it asks you to sign in or blocks you, write "sold search blocked, couldn't check" in notes. Never write "no sales" unless you actually saw the sold results and they were empty. Put the item number, sold count, price and date in notes for every score of 2 or more. <b>Direct Sales score:</b> 4 = 2 or more sales of the exact item in the last 90 days AND elastic (cut the price by a third and someone who wasn't looking would buy it: many kinds of buyers, resellers stock it, doesn't expire). 3 = 2 or more exact sales in 90 days but not elastic (replacement parts, probes, consumables). 2 = the exact item has sold, but only once or more than 90 days ago. 1 = the exact item has never sold, even if similar ones have: put the similar sale in notes as a price check and leave eBay sold price blank. A 1 counts at the lowest price you enter anywhere (Google, eBay or sell price), so always look for a real dealer price and never leave all three blank without saying in notes where you looked. Never count or enter how many sold, just pick the score. A 2 never becomes a 4 for being elastic. If you found no sold count on active listings AND couldn't see the sold search, leave the score blank. If you're not sure it's elastic, give it a 3. For configurable models, the gas / main spec must match to count as exact. One exception: if the core unit is identical and only a swappable part is different (like the sensor on an MSA Ultima X5000), 2 or more recent sales of the other versions can bring it up to a 3, never a 4, but only if OUR exact version has sold at least once. Use the lowest sold price of the versions and say so in notes. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each = the lowest real dealer price, eBay price each, eBay sold price each, Direct Sales score 1-4, sell price each, max to pay, part #, weight each, notes, lowest sold price each if you see more than one). Leave max bid blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
@@ -2846,7 +2846,7 @@ function renderAuctionTable() {
     });
   }
   if (!lots.length) {
-    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : riskOnly && auctionLotsCache.length ? 'No risk free lots (a direct sales 4 with a sold price) match on this day. Click 💎 Risk free to turn that filter off.' : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
+    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : riskOnly && auctionLotsCache.length ? 'No risk free lots match on this day. Click 💎 Risk free to turn that filter off.' : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
     return;
   }
   const money = v => (v === null || v === undefined) ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
@@ -3109,7 +3109,7 @@ window.addEventListener('scroll', () => {
 });
 
 // ── DIRECT SALES HISTORY (12/26): has this exact item actually sold? Price floor = a % of
-// what it really sold for. Only a 4 turns a lot blue.
+// what it really sold for. A LOT turns blue when it has a Risk Free number.
 const DS_LABEL = {1: '1 · Exact never sold', 2: '2 · Exact, once or old', 3: '3 · Exact, 2+ recent', 4: '4 · 2+ recent + elastic'};
 // 4 = 2+ recent sales of the exact item AND elastic (cut the price and new buyers show up)
 // 3 = 2+ recent sales of the exact item · 2 = the exact item sold, but only once or over 90 days ago
@@ -3160,7 +3160,13 @@ function sheetRoll(l) {   // a LOT's numbers, added up from its itemized sheet
   }
   return r;
 }
-function isRiskFree(l) { const r = sheetRoll(l); return r ? r.risk4 > 0 : Number(l.direct_sales_score) === 4; }
+// Blue row: a LOT with a Risk Free number (4s or 3s), until the bidding goes past it.
+function isRiskFree(l) {
+  const r = sheetRoll(l);
+  if (!r) return Number(l.direct_sales_score) === 4;
+  const bid = _num(l.current_bid);
+  return r.risk > 0 && (bid === null || bid <= asBid(r.risk));
+}
 function lotFloor(l) {   // whole lot; null = no number yet
   const pct = DS_PCT[l.direct_sales_score], p = Number(l.direct_sold_price), q = Number(l.direct_sales_qty) || 1;
   return pct && p > 0 ? asBid(p * q * pct) : null;
