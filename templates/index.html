@@ -3204,7 +3204,7 @@ function lotNumbersCell(l) {
     ['Max price', money(l.max_bid), l.max_bid_notes]].filter(o => o[1] || o[2]);
   return `<td colspan="5" style="vertical-align:top;"><div class="lts">
       ${tile('rf rf-hov', '💎 Risk Free buy', r.risk > 0 ? $(asBid(r.risk)) : '–', r.risk > 0 ? '4s + 3s, proven sales only' : none, r.risk > 0 ? _rfTip(r) : '')}
-      ${tile('', 'Floor Price buy', r.maxed ? $(r.max) : '–', r.maxed ? 'most to pay, long run' : none)}
+      ${tile('', 'Floor Price buy', r.maxed ? $(r.max) : '–', r.maxed ? `${r.qty.toLocaleString()} item${r.qty === 1 ? '' : 's'} · <span style="color:#f8fafc;font-weight:700;">${$(r.max / r.qty)} each</span>` : none)}
       <div class="lt split"><small>Sell price (eBay)</small><div class="halves">
         <div><b>${r.priced ? $(r.sell) : '–'}</b><small>${!r.lines ? none : r.scored ? 'Proven: has sold before' : 'Sales not checked yet'}</small></div>
         <div class="up"><b>${r.priced || r.unproven > 0 ? $(r.sell + r.unproven) : '–'}</b><small>${r.lines ? 'With unproven: if never-sold items sell too' : none}</small></div>
