@@ -371,7 +371,21 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 .rf-tip b, .lt .rf-tip b { display:inline; font-size:14px; color:#fff; }
 .rf-hov:hover .rf-tip, .rf-hov:focus .rf-tip { display:block; }
 #lot-sheet-grid tr.rf td { background:rgba(37,99,235,.42); }
-#lot-sheet .ds-key { padding:6px 14px; font-size:12px; color:#cbd5e1; border-bottom:1px solid var(--border); }
+#lot-sheet .ds-key { display:flex; flex-wrap:wrap; align-items:center; gap:6px 28px; padding:7px 14px; font-size:12px; color:#cbd5e1; border-bottom:1px solid var(--border); }
+#lot-sheet .ds-key table { border-collapse:collapse; } #lot-sheet .ds-key th { text-align:left; color:#94a3b8; font-size:11px; font-weight:600; } #lot-sheet .ds-key th, #lot-sheet .ds-key td { padding:1px 18px 1px 0; }
+#lot-sheet .ds-key > div { flex:1 1 220px; color:#94a3b8; }
+#lot-sheet-grid td { vertical-align:top; }
+#lot-sheet-grid td small { display:block; font-size:11px; font-weight:400; color:#94a3b8; white-space:nowrap; }
+#lot-sheet-grid td.calc { padding:7px 8px 6px; white-space:nowrap; } #lot-sheet-grid td.calc b { font-size:13px; color:#f1f5f9; }
+#lot-sheet-grid td.calc[data-c="risk"] b { color:#60a5fa; } #lot-sheet-grid td.calc b.up { color:#fbbf24; }
+#lot-sheet-grid tr td.calc b.off { color:#64748b; font-weight:400; } #lot-sheet-grid td.calc b.miss, #lot-sheet-grid td.calc b.miss + small { color:#f87171; }
+#lot-sheet-grid td.floor input { padding-bottom:0; } #lot-sheet-grid td.floor small { padding:0 8px 6px; }
+#lot-sheet-grid td.sc input { font-weight:700; text-align:center; }
+#lot-sheet-grid th.so { cursor:pointer; } #lot-sheet-grid th.so:hover { color:#fff; }
+#lot-sheet-grid tbody td.n { padding-top:10px; } #lot-sheet-grid tfoot td.calc { padding:9px 8px; }
+#lot-sheet-grid th.extra { color:#64748b; } #lot-sheet-grid tbody td.extra input { color:#94a3b8; }
+#lot-sheet-grid td[data-c="unproven"], #lot-sheet-grid tfoot td:nth-child(9), #lot-sheet-grid th:nth-child(9) { border-right:3px solid #475569; }
+@media (min-width:1001px) { #lot-sheet-grid .it { position:sticky; left:0; } #lot-sheet-grid tbody .it { z-index:1; background:#0b1120; } #lot-sheet-grid tbody tr.rf .it { background:#183377; } #lot-sheet-grid thead .it, #lot-sheet-grid tfoot .it { z-index:3; } }
 #lot-sheet-grid td.p { white-space:nowrap; }
 #lot-sheet-grid td.p input { width:calc(100% - 66px); }
 #lot-sheet-grid .s { display:inline-block; width:62px; padding-left:4px; box-sizing:border-box; }
@@ -665,7 +679,7 @@ let AUCTION_BOOT = {{ (auction_boot if auction_boot else None) | tojson }};</scr
       <button class="btn" id="risk-filter-btn" onclick="toggleRiskFilter()" title="Show only lots with direct sales score 4">💎 Risk free</button>
     </div>
     <div id="auction-back-to-flags" class="owner-only" style="margin-bottom:14px;"></div>
-    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. <b>How to check sales, on every line, in this order:</b> (1) Open EVERY active eBay listing for the exact part, not just the search page, and read the "X sold" count next to the quantity. It shows without signing in. Any number there means the exact part HAS sold, so it can't be a 1. (2) Date those sales: buyer feedback on that listing marked "Past month" is a recent sale. Click "View all revisions" at the bottom: if the oldest revision is over 90 days old, the listing is too, so its sold count may include old sales. A recent oldest revision does NOT prove the listing is new. If you can't date the sales, treat them as not recent. (3) Try the eBay sold search last. If it asks you to sign in or blocks you, write "sold search blocked, couldn't check" in notes. Never write "no sales" unless you actually saw the sold results and they were empty. Put the item number, sold count, price and date in notes for every score of 2 or more. <b>Direct Sales score:</b> 4 = 2 or more sales of the exact item in the last 90 days AND elastic (cut the price by a third and someone who wasn't looking would buy it: many kinds of buyers, resellers stock it, doesn't expire). 3 = 2 or more exact sales in 90 days but not elastic (replacement parts, probes, consumables). 2 = the exact item has sold, but only once or more than 90 days ago. 1 = the exact item has never sold, even if similar ones have: put the similar sale in notes as a price check and leave eBay sold price blank. A 1 counts at the lowest price you enter anywhere (Google, eBay or sell price), so always look for a real dealer price and never leave all three blank without saying in notes where you looked. Never count or enter how many sold, just pick the score. A 2 never becomes a 4 for being elastic. If you found no sold count on active listings AND couldn't see the sold search, leave the score blank. If you're not sure it's elastic, give it a 3. For configurable models, the gas / main spec must match to count as exact. One exception: if the core unit is identical and only a swappable part is different (like the sensor on an MSA Ultima X5000), 2 or more recent sales of the other versions can bring it up to a 3, never a 4, but only if OUR exact version has sold at least once. Use the lowest sold price of the versions and say so in notes. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each = the lowest real dealer price, eBay price each, eBay sold price each, Direct Sales score 1-4, sell price each, max to pay, part #, weight each, notes, lowest sold price each if you see more than one). Leave max bid blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. You can paste many rows at once, tab-separated, in that column order.</div>
+    <div id="grok-editor-hint" style="display:none;font-size:12px;color:var(--muted);margin-bottom:12px;">Grok view: only lots Alex tagged for you (purple) show here. Fill in the value fields (they save when you leave the box), then tick the Grok box so it turns yellow when the lot is done. <b>How to check sales, on every line, in this order:</b> (1) Open EVERY active eBay listing for the exact part, not just the search page, and read the "X sold" count next to the quantity. It shows without signing in. Any number there means the exact part HAS sold, so it can't be a 1. (2) Date those sales: buyer feedback on that listing marked "Past month" is a recent sale. Click "View all revisions" at the bottom: if the oldest revision is over 90 days old, the listing is too, so its sold count may include old sales. A recent oldest revision does NOT prove the listing is new. If you can't date the sales, treat them as not recent. (3) Try the eBay sold search last. If it asks you to sign in or blocks you, write "sold search blocked, couldn't check" in notes. Never write "no sales" unless you actually saw the sold results and they were empty. Put the item number, sold count, price and date in notes for every score of 2 or more. <b>Direct Sales score:</b> 4 = 2 or more sales of the exact item in the last 90 days AND elastic (cut the price by a third and someone who wasn't looking would buy it: many kinds of buyers, resellers stock it, doesn't expire). 3 = 2 or more exact sales in 90 days but not elastic (replacement parts, probes, consumables). 2 = the exact item has sold, but only once or more than 90 days ago. 1 = the exact item has never sold, even if similar ones have: put the similar sale in notes as a price check and leave eBay sold price blank. A 1 counts at the lowest price you enter anywhere (Google, eBay or sell price), so always look for a real dealer price and never leave all three blank without saying in notes where you looked. Never count or enter how many sold, just pick the score. A 2 never becomes a 4 for being elastic. If you found no sold count on active listings AND couldn't see the sold search, leave the score blank. If you're not sure it's elastic, give it a 3. For configurable models, the gas / main spec must match to count as exact. One exception: if the core unit is identical and only a swappable part is different (like the sensor on an MSA Ultima X5000), 2 or more recent sales of the other versions can bring it up to a 3, never a 4, but only if OUR exact version has sold at least once. Use the lowest sold price of the versions and say so in notes. If a lot is tagged LOT, click "Open sheet": open the lot on the auction site, look at every photo, and enter one line per different item (item, qty, Google price each = the lowest real dealer price, eBay price each, eBay sold price each, Direct Sales score 1-4, sell price each, max to pay, part #, weight each, notes, lowest sold price each if you see more than one). Leave max bid blank: it calculates itself. Always make the LAST line "Unknown / unclear items": estimate how many there are and their sell price each, and say in notes that it is an estimate and what they look like. The columns are arranged differently on screen now: eBay sold price and Direct sales are the two that matter most and sit right after Qty, the buy and sell totals next to them work themselves out, and the rest are on the far right. You can paste many rows at once, tab-separated: click the Item box and use the same order as the list above (it has not changed).</div>
     <div id="metric-progress" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <div style="font-size:12px;font-weight:600;color:var(--amber);text-transform:uppercase;letter-spacing:0.06em;" id="metric-progress-label">Running...</div>
@@ -3138,6 +3152,12 @@ function lineRisk(d) {
   const pct = RF_PCT[d.direct_sales_score], prices = [_num(d.sold_low), _num(d.sold_price)].filter(v => v > 0);
   return pct && prices.length ? sheetQty(d) * Math.min(...prices) * pct : 0;
 }
+// Sell price, one line: full qty x price. A never-sold 1 is unproven and counts at its lowest price
+// found; anything else uses its sell price, or what it sold for if that's blank. null = no price yet.
+function lineSell(d) {
+  const s = Number(d.direct_sales_score), each = s === 1 ? lineValue(d) : _num(d.sell_price) || (s ? _num(d.sold_price) : null);
+  return each > 0 ? {each, total: sheetQty(d) * each, unproven: s === 1} : null;
+}
 function sheetRoll(l) {   // a LOT's numbers, added up from its itemized sheet
   if (!l.is_bulk_lot) return null;
   const r = {risk: 0, risk4: 0, max: 0, maxed: 0, sell: 0, priced: 0, unpriced: 0, qty: 0, unknown: 0, scored: 0, lines: 0, unproven: 0};
@@ -3149,10 +3169,10 @@ function sheetRoll(l) {   // a LOT's numbers, added up from its itemized sheet
     // Never-sold items (1s) only ever go in the bonus line, so nothing is counted twice. Unknown
     // pieces are in % unfound, not here. A sold item with no sell price uses what it sold for.
     if (!unk) {
-      const v = s === 1 ? lineValue(d) : _num(d.sell_price) || (s ? _num(d.sold_price) : null);
-      if (!(v > 0)) r.unpriced++;
-      else if (s === 1) r.unproven += q * v;
-      else { r.sell += q * v; r.priced++; }
+      const v = lineSell(d);
+      if (!v) r.unpriced++;
+      else if (v.unproven) r.unproven += v.total;
+      else { r.sell += v.total; r.priced++; }
     }
     const k = lineRisk(d); r.risk += k; if (s === 4) r.risk4 += k;
     const floor = lineFloor(d), over = _num(d.max_bid);
@@ -3462,41 +3482,59 @@ async function flagLotAsBulk(lotId, btn) {
 // ── ITEMIZED SHEET (12/26): one Excel-style grid per LOT. Every cell saves on its own
 // when you leave it. Price, sell price and weight are per unit; totals multiply by qty.
 function escCell(v) { return (v === null || v === undefined) ? '' : String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+// Left to right: what it is, Grok's two columns, then the same numbers as the main page (worked out
+// per line, 'calc'), then the supporting details. 'max_bid' is the Floor: worked out unless typed over.
 const SHEET_COLS = [
-  ['item_name', 'Item', 215], ['quantity', 'Qty', 46],
-  ['google_price', 'Google price', 132], ['ebay_price', 'eBay price', 126], ['sold_price', 'eBay sold price', 122],
-  ['direct_sales_score', 'Direct sales 1-4', 100], ['sell_price', 'Sell price (ea)', 95],
-  ['max_bid', 'Max bid (line)', 108], ['part_number', 'Part #', 108],
-  ['weight_lbs', 'Lbs (ea)', 62], ['item_description', 'Notes', 180],
-  ['sold_low', 'Lowest sold (ea)', 100],
+  ['item_name', 'Item', 290], ['quantity', 'Qty', 58],
+  ['sold_price', 'eBay sold price (ea)', 136], ['direct_sales_score', 'Direct sales 1-4', 72],
+  ['risk', '💎 Risk Free buy', 128, 'calc'], ['max_bid', 'Floor Price buy', 128, 'floor'],
+  ['proven', 'Sell price: proven', 128, 'calc'], ['unproven', 'Sell price: unproven', 134, 'calc'],
+  ['sell_price', 'Sell price (ea)', 92, 'extra'], ['sold_low', 'Lowest sold (ea)', 98, 'extra'],
+  ['google_price', 'Google price', 132, 'extra'], ['ebay_price', 'eBay price', 126, 'extra'],
+  ['part_number', 'Part #', 108, 'extra'], ['weight_lbs', 'Lbs (ea)', 62, 'extra'], ['item_description', 'Notes', 260, 'extra'],
 ];
+// A full-row paste (starting in Item) keeps this order no matter how the columns are arranged on
+// screen, so Grok's paste format never breaks.
+const SHEET_PASTE = ['item_name', 'quantity', 'google_price', 'ebay_price', 'sold_price', 'direct_sales_score', 'sell_price', 'max_bid', 'part_number', 'weight_lbs', 'item_description', 'sold_low'];
+const SHEET_INPUTS = SHEET_COLS.filter(c => c[3] !== 'calc').map(c => c[0]);
 // Price columns carry their own search button: search, then type what you found beside it.
 const SHEET_SEARCH = {
   google_price: ['Google', '#4285F4', q => `https://www.google.com/search?q=${q}`],
   ebay_price: ['eBay', '#e53238', q => `https://www.ebay.com/sch/i.html?_nkw=${q}`],
   sold_price: ['Sold', '#2e8b57', q => `https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
 };
-// Max to pay = the Direct Sales floor (qty x eBay sold price x 50/30/25% for a 4/3/2). A line with
-// no score yet, a 1, or no sold price keeps the older liquidity estimate, shown with a ~ in front:
-// qty x sell price / the multiple for its old liquidity score.
-// 5 = 2x, 4 = 2.5x, 3 = 3x, 2 = 10x, 1 = pay nothing. If sell price is blank it falls back to
-// the eBay sold price, then the cheaper of the Google / eBay prices. No score = no number.
-const SHEET_MULT = {5: 2, 4: 2.5, 3: 3, 2: 10, 1: Infinity};
 function sheetQty(d) { const m = String(d.quantity ?? '').match(/[\d.]+/); const n = m ? parseFloat(m[0]) : 1; return isNaN(n) ? 1 : n; }
 function _num(v) { const t = String(v ?? '').toLowerCase().replace(/[$,\s]/g, ''); if (!t) return null; const n = t.endsWith('k') ? Number(t.slice(0, -1)) * 1000 : Number(t); return isFinite(n) ? n : null; }
-function sheetSell(d) {
-  const live = [_num(d.google_price), _num(d.ebay_price)].filter(v => v > 0);
-  return [_num(d.sell_price), _num(d.sold_price)].find(v => v > 0) || (live.length ? Math.min(...live) : null);
+// What one line adds to each main-page number, and the math behind it: [amount, math, css class].
+function lineCalc(d) {
+  const s = Number(d.direct_sales_score), q = sheetQty(d), $ = v => '$' + (Number.isInteger(v) ? v : Number(v.toFixed(2))).toLocaleString();
+  const has = String(d.item_name || '').trim() || d.id, none = ['', '', ''], out = {risk: none, floor: none, proven: none, unproven: none};
+  if (!has) return out;
+  const low = Math.min(...[_num(d.sold_low), _num(d.sold_price)].filter(v => v > 0)), k = lineRisk(d), f = lineFloor(d), over = _num(d.max_bid), v = lineSell(d);
+  if (k > 0) out.risk = ['$' + asBid(k).toLocaleString(), `${RF_PCT[s] * 100}% × ${q} × ${$(low)}`, ''];
+  else if (s) out.risk = ['–', RF_PCT[s] ? 'needs sold price' : `${s}s don't count here`, 'off'];
+  if (over !== null) out.floor = ['', 'typed in by hand', ''];
+  else if (f !== null) out.floor = ['$' + asBid(f).toLocaleString(), `${Math.round(DS_PCT[s] * 100)}% × ${q} × ${$(lineValue(d))}`, ''];
+  else if (s) out.floor = ['–', _isUnknown(d) ? 'unfound' : s === 1 ? 'needs any price' : 'needs sold price', 'off'];
+  if (_isUnknown(d)) out.proven = ['–', 'unfound', 'off'];
+  else if (!v) out[s === 1 ? 'unproven' : 'proven'] = ['–', 'no price yet', 'miss'];
+  else out[v.unproven ? 'unproven' : 'proven'] = ['$' + Math.round(v.total).toLocaleString(), `${q} × ${$(v.each)}${s ? '' : ', not scored'}`, v.unproven ? 'up' : ''];
+  return out;
 }
-function sheetAutoMax(d) {
-  const floor = lineFloor(d);
-  if (floor !== null) return asBid(floor);
-  if (Number(d.direct_sales_score)) return null;   // scored but nothing real to price it on
-  const mult = SHEET_MULT[String(d.liquidity_rating ?? '').split('/')[0].trim()];
-  const each = sheetSell(d);
-  return mult && each ? Math.round(sheetQty(d) * each / mult) : null;
+// Biggest dollars on top so you see what drives the lot. Click a header to sort by it, # for the
+// original order. Grok always gets the original order.
+let _sheetSort = IS_EDITOR ? null : 'max_bid';
+function _sortVal(d, f) {
+  const v = lineSell(d);
+  return f === 'risk' ? lineRisk(d) : f === 'max_bid' ? (_num(d.max_bid) ?? asBid(lineFloor(d) || 0)) : f === 'proven' ? (v && !v.unproven ? v.total : 0) : f === 'unproven' ? (v && v.unproven ? v.total : 0)
+    : f === 'quantity' ? sheetQty(d) : _num(d[f]) || 0;
 }
-function _maxHint(d) { const v = sheetAutoMax(d); return v === null ? '' : (lineFloor(d) === null ? '~$' : '$') + v.toLocaleString(); }
+const SHEET_SORTS = ['quantity', 'sold_price', 'direct_sales_score', 'risk', 'max_bid', 'proven', 'unproven'];
+function sortSheet(f) {
+  if (_sheet.pending > 0) return;
+  const a = document.activeElement; if (a && a.closest && a.closest('#lot-sheet-grid') && a.tagName === 'INPUT') { a.blur(); if (_sheet.pending > 0) return; }
+  _sheetSort = f; _sheetLoad(); _sheetDraw(); document.getElementById('lot-sheet-scroll').scrollTop = 0;
+}
 // Captured lots carry one placeholder line that just repeats the title -- not a real line.
 function sheetLines(lot) {
   return (lot.items || [])
@@ -3590,6 +3628,7 @@ function _sheetScrollBack(lotId, b) {
 }
 function _sheetLoad() {
   _sheet.rows = sheetLines(_sheetLot()).map(it => ({id: it.id, d: Object.assign({}, it), q: Promise.resolve()}));
+  if (_sheetSort) _sheet.rows.sort((a, b) => _sortVal(b.d, _sheetSort) - _sortVal(a.d, _sheetSort));   // ties keep their order
   _sheetPad();
 }
 function _sheetPad() {  // always leave blank lines at the bottom to type or paste into
@@ -3604,27 +3643,30 @@ function _sheetSearch(d, f) {
   const [label, bg, url] = SHEET_SEARCH[f];
   return t ? `<a href="${url(encodeURIComponent(t))}" target="_blank" rel="noopener" style="background:${bg};">${label}</a>` : `<a style="background:#334155;opacity:.5;">${label}</a>`;
 }
+function _calcHtml(c) { return `<b class="${c[2]}">${c[0]}</b><small>${c[1]}</small>`; }
 function _sheetRowHtml(r, i) {
-  return `<tr data-i="${i}"${lineFloor(r.d) !== null && Number(r.d.direct_sales_score) === 4 ? ' class="rf"' : ''}><td class="n">${i + 1}</td>` + SHEET_COLS.map(([f, label]) =>
-    `<td${SHEET_SEARCH[f] ? ' class="p"' : ''}>${SHEET_SEARCH[f] ? `<span class="s" data-s="${f}">${_sheetSearch(r.d, f)}</span>` : ''}<input data-f="${f}" value="${escCell(r.d[f])}"${f === 'max_bid' ? ` placeholder="${_maxHint(r.d)}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'direct_sales_score' ? ' inputmode="numeric" title="4 = 2+ recent exact sales and elastic (50%) · 3 = 2+ recent exact sales (30%) · 2 = exact item sold once, or over 90 days ago (25%) · 1 = exact item never sold (15%)"' : ''} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore></td>`).join('')
+  const c = lineCalc(r.d);
+  const cell = ([f, label, w, kind]) => {
+    if (kind === 'calc') return `<td class="calc" data-c="${f}">${_calcHtml(c[f])}</td>`;
+    const tip = f === 'max_bid' ? ` placeholder="${c.floor[0]}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'direct_sales_score' ? ' inputmode="numeric" title="4 = 2+ recent exact sales and elastic · 3 = 2+ recent exact sales · 2 = exact item sold once, or over 90 days ago · 1 = exact item never sold"' : f === 'item_name' || f === 'item_description' ? ` title="${escCell(r.d[f])}"` : '';
+    const cls = [SHEET_SEARCH[f] ? 'p' : '', kind || '', f === 'item_name' ? 'it' : '', f === 'direct_sales_score' ? 'sc' : ''].filter(Boolean).join(' ');
+    return `<td class="${cls}">${SHEET_SEARCH[f] ? `<span class="s" data-s="${f}">${_sheetSearch(r.d, f)}</span>` : ''}<input data-f="${f}" value="${escCell(r.d[f])}"${tip} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore>${kind === 'floor' ? `<small data-c="floor">${c.floor[1]}</small>` : ''}</td>`;
+  };
+  return `<tr data-i="${i}"${lineFloor(r.d) !== null && Number(r.d.direct_sales_score) === 4 ? ' class="rf"' : ''}><td class="n">${i + 1}</td>` + SHEET_COLS.map(cell).join('')
     + `${IS_EDITOR ? '' : `<td class="x">${r.id ? `<button onclick="deleteSheetRow(${i})" title="Delete line">✕</button>` : ''}</td>`}</tr>`;
 }
+// The bottom row is the main page's boxes: same function, so the two can't disagree.
 function _sheetFoot() {
-  const t = {n: 0, qty: 0, google_price: 0, ebay_price: 0, sold_price: 0, sell: 0, max: 0, lbs: 0};
-  for (const {id, d} of _sheet.rows) {
-    if (!id) continue;
-    const q = sheetQty(d);
-    t.n++; t.qty += q;
-    for (const f in SHEET_SEARCH) t[f] += q * (Number(d[f]) || 0);
-    t.sell += q * (sheetSell(d) || 0);
-    t.max += d.max_bid != null ? Number(d.max_bid) : (sheetAutoMax(d) || 0);
-    t.lbs += q * (Number(d.weight_lbs) || 0);
-  }
-  const roll = sheetRoll(Object.assign({}, _sheetLot(), {is_bulk_lot: true, items: _sheet.rows.filter(r => r.id).map(r => r.d)}));
-  t.sell = roll.sell;   // real sell prices only, blanks are not filled in with asking prices
-  if (roll.scored) t.max = roll.max;   // same total as the main page: the ~ estimates don't count
-  const $ = v => v ? '$' + Math.round(v).toLocaleString() : '';
-  return `<td class="n"></td><td>TOTAL (${t.n} line${t.n === 1 ? '' : 's'}, × qty)</td><td>${t.qty || ''}</td><td>${$(t.google_price)}</td><td>${$(t.ebay_price)}</td><td>${$(t.sold_price)}</td><td></td><td>${$(t.sell)}</td><td>${$(t.max)}</td><td></td><td>${t.lbs ? Math.round(t.lbs).toLocaleString() + ' lbs' : ''}</td><td></td><td></td>${IS_EDITOR ? '' : '<td></td>'}`;
+  const live = _sheet.rows.filter(r => r.id).map(r => r.d), $ = v => v > 0 ? '$' + Math.round(v).toLocaleString() : '–';
+  const t = sheetRoll(Object.assign({}, _sheetLot(), {is_bulk_lot: true, items: live})), lbs = live.reduce((n, d) => n + sheetQty(d) * (Number(d.weight_lbs) || 0), 0);
+  const f = {
+    item_name: [`TOTAL (${live.length} line${live.length === 1 ? '' : 's'})`, 'same as the main page'],
+    quantity: [t.qty ? t.qty.toLocaleString() : '', t.qty ? Math.round(100 * t.unknown / t.qty) + '% unfound' : ''],
+    risk: [$(asBid(t.risk)), ''], max_bid: [$(t.max), ''], proven: [$(t.sell), ''],
+    unproven: [$(t.unproven), t.unproven > 0 ? `$${Math.round(t.sell + t.unproven).toLocaleString()} with proven` : ''],
+    weight_lbs: [lbs ? Math.round(lbs).toLocaleString() + ' lbs' : '', ''],
+  };
+  return `<td class="n"></td>` + SHEET_COLS.map(([k, , , kind]) => `<td class="${kind || ''}${k === 'item_name' ? ' it' : ''}">${f[k] ? `${f[k][0]}<small>${f[k][1]}</small>` : ''}</td>`).join('') + (IS_EDITOR ? '' : '<td></td>');
 }
 function _sheetGrokLabel(st) { return st === 'tagged' ? '🟣 Waiting on Grok' : st === 'actioned' ? '🟡 Grok done · send again' : '🟣 Send to Grok'; }
 function _sheetDraw() {
@@ -3638,8 +3680,8 @@ function _sheetDraw() {
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
-    <div class="ds-key"><b>4</b> = 2+ recent exact sales <b>and elastic</b> (cut the price, new buyers show up) · <b>3</b> = 2+ recent exact sales · <b>2</b> = exact item sold, but once or over 90 days ago · <b>1</b> = exact item never sold. <b>Max bid</b> = 50 / 30 / 25 / 15%, less ${BUYER_PREMIUM * 100}% premium. A 1 uses the lowest price found anywhere: Google, eBay or sell price. <b>Risk Free</b> = all 4s at 50% and all 3s at 25%, at the lowest sold price.</div>
-    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
+    <div class="ds-key"><table><tr><th>Score</th><th>What it means</th><th>Risk Free</th><th>Floor</th></tr>${[[4, 'exact item, 2+ recent sales, and a lower price brings new buyers'], [3, 'exact item, 2+ recent sales'], [2, 'exact item sold, but once or over 90 days ago'], [1, 'exact item never sold: uses the lowest price found anywhere']].map(([n, t]) => `<tr><td><b>${n}</b></td><td>${t}</td><td>${RF_PCT[n] ? RF_PCT[n] * 100 + '%' : '–'}</td><td>${Math.round(DS_PCT[n] * 100)}%</td></tr>`).join('')}</table><div>Each buy price = % × qty × price, less the ${Math.round(BUYER_PREMIUM * 100)}% premium. Risk Free uses the lowest sold price.${IS_EDITOR ? '' : ' Click a column name to sort by it, # for the original order.'}</div></div>
+    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n"${IS_EDITOR ? '' : ' onclick="sortSheet(null)" style="cursor:pointer;" title="Original order"'}>#</th>${SHEET_COLS.map(([f, l, w, k]) => { const so = !IS_EDITOR && SHEET_SORTS.includes(f); return `<th class="${k || ''}${f === 'item_name' ? ' it' : ''}${so ? ' so' : ''}" style="min-width:${w}px;"${so ? ` onclick="sortSheet('${f}')"` : ''}>${l}${so && _sheetSort === f ? ' ▼' : ''}</th>`; }).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
       <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
@@ -3654,9 +3696,9 @@ function _sheetRepaintRow(sh, r) {
   if (_sheet !== sh) return;
   const i = sh.rows.indexOf(r), tr = document.querySelector(`#lot-sheet-grid tr[data-i="${i}"]`);
   if (!tr) return;
-  _sheetLiveMax(tr);
   const x = tr.querySelector('.x'); if (x && r.id && !x.innerHTML) x.innerHTML = `<button onclick="deleteSheetRow(${i})" title="Delete line">✕</button>`;
   tr.querySelectorAll('input').forEach(el => { if (el !== document.activeElement && !el.classList.contains('bad')) el.value = r.d[el.dataset.f] ?? ''; });
+  _sheetLiveMax(tr);
   document.querySelector('#lot-sheet-grid tfoot tr').innerHTML = _sheetFoot();
 }
 // Saves for one line run strictly in order, so a new line is created once, then edited.
@@ -3683,9 +3725,11 @@ function _sheetSave(sh, r, patch) {
 // Recalculate this line's max while you type, before anything saves.
 function _sheetLiveMax(tr) {
   const row = _sheet && _sheet.rows[+tr.dataset.i];
-  const d = {liquidity_rating: row ? row.d.liquidity_rating : null}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
+  const d = {id: row ? row.id : null}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
   tr.classList.toggle('rf', Number(d.direct_sales_score) === 4 && lineFloor(d) !== null);
-  tr.querySelector('input[data-f="max_bid"]').placeholder = _maxHint(d);
+  const c = lineCalc(d);
+  tr.querySelector('input[data-f="max_bid"]').placeholder = c.floor[0];
+  tr.querySelectorAll('[data-c]').forEach(e => { const k = e.dataset.c; if (k === 'floor') e.textContent = c.floor[1]; else e.innerHTML = _calcHtml(c[k]); });
   tr.querySelectorAll('.s').forEach(s => { s.innerHTML = _sheetSearch(d, s.dataset.s); });
 }
 // "+ Add 10 lines": blank lines are never saved until something is typed in them.
@@ -3713,14 +3757,15 @@ function _sheetPaste(e) {
   const txt = (e.clipboardData.getData('text') || '').replace(/\r/g, '').replace(/\n+$/, '');
   if (!/[\t\n]/.test(txt)) return;
   e.preventDefault();
-  const i0 = +el.closest('tr').dataset.i, c0 = SHEET_COLS.findIndex(c => c[0] === el.dataset.f), sh = _sheet;
+  const i0 = +el.closest('tr').dataset.i, sh = _sheet;
   let grid = txt.split('\n').map(l => l.split('\t'));
   if (i0 === 0 && /^(qty|quantity|item)$/i.test(grid[0][0].trim())) grid = grid.slice(1);  // skip a header line
+  const order = el.dataset.f === 'item_name' ? SHEET_PASTE : SHEET_INPUTS, c0 = order.indexOf(el.dataset.f);
   const fresh = [];
   grid.forEach((cells, k) => {
     if (!cells.some(c => c.trim())) return;
     const patch = {};
-    cells.forEach((v, c) => { if (SHEET_COLS[c0 + c]) patch[SHEET_COLS[c0 + c][0]] = v.trim(); });
+    cells.forEach((v, c) => { if (order[c0 + c]) patch[order[c0 + c]] = v.trim(); });
     while (!sh.rows[i0 + k]) sh.rows.push({id: null, d: {}, q: Promise.resolve()});
     const r = sh.rows[i0 + k];
     Object.assign(r.d, patch);
