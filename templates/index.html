@@ -3142,10 +3142,15 @@ function sheetRoll(l) {   // a LOT's numbers, added up from its itemized sheet
     const s = Number(d.direct_sales_score), q = sheetQty(d), unk = _isUnknown(d);
     if (!q) continue;
     r.lines++; r.qty += q; if (unk) r.unknown += q;
-    const sell = _num(d.sell_price);
-    if (sell > 0) { r.sell += q * sell; r.priced++; } else r.unpriced++;
     if (s) r.scored++;
-    if (s === 1) r.unproven += q * (lineValue(d) || 0);
+    // Never-sold items (1s) only ever go in the bonus line, so nothing is counted twice. Unknown
+    // pieces are in % unfound, not here. A sold item with no sell price uses what it sold for.
+    if (!unk) {
+      const v = s === 1 ? lineValue(d) : _num(d.sell_price) || (s ? _num(d.sold_price) : null);
+      if (!(v > 0)) r.unpriced++;
+      else if (s === 1) r.unproven += q * v;
+      else { r.sell += q * v; r.priced++; }
+    }
     const k = lineRisk(d); r.risk += k; if (s === 4) r.risk4 += k;
     const floor = lineFloor(d), over = _num(d.max_bid);
     if (over !== null || floor !== null) { r.max += over !== null ? over : asBid(floor); r.maxed++; }
@@ -3177,7 +3182,7 @@ function lotNumbersCell(l) {
   return `<td colspan="5" style="vertical-align:top;"><div class="lts">
       ${tile('rf rf-hov', '💎 Risk Free buy', r.risk > 0 ? $(asBid(r.risk)) : '–', r.risk > 0 ? '4s + 3s, proven sales only' : none, r.risk > 0 ? _rfTip(r) : '')}
       ${tile('', 'Floor Price buy', r.maxed ? $(r.max) : '–', r.maxed ? 'most to pay, long run' : none)}
-      ${tile('', 'Sell price (eBay)', r.priced ? $(r.sell) : '–', r.unpriced && r.lines ? `${r.unpriced} of ${r.lines} lines not priced` : r.lines ? 'all lines priced' : none, r.unproven > 0 ? `<small class="unp">Unproven: ${$(r.unproven)}</small>` : '')}
+      ${tile('', 'Sell price (eBay)', r.priced ? $(r.sell) : '–', !r.lines ? none : r.scored ? 'has sold before' : 'sales not checked yet', `${r.unproven > 0 ? `<small class="unp">+ ${$(r.unproven)} never sold, asking price</small>` : ''}${r.unpriced ? `<small>${r.unpriced} line${r.unpriced === 1 ? ' has' : 's have'} no price yet</small>` : ''}`)}
       ${tile('', '% unfound', r.qty ? Math.round(100 * r.unknown / r.qty) + '%' : '–', r.qty ? `${r.unknown.toLocaleString()} of ${r.qty.toLocaleString()} pieces` : none)}
     </div><div class="lt-note">Buy prices are your bid, with the ${BUYER_PREMIUM * 100}% premium already taken off.</div>
     ${old.length ? `<details class="lt-old"><summary>Old notes</summary>${old.map(o => `<div><b>${o[0]}${o[1] ? ': ' + escCell(o[1]) : ''}</b> ${escCell(o[2])}</div>`).join('')}</details>` : ''}</td>`;
