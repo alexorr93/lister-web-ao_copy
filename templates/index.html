@@ -355,6 +355,8 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet-grid input[data-f="max_bid"] { font-weight:700; }
 #lot-sheet-grid input:focus { box-shadow:inset 0 0 0 2px #3b82f6; background:#111c33; }
 #lot-sheet-grid input.bad { box-shadow:inset 0 0 0 2px #ef4444; }
+#lot-sheet-grid tr.rf td { background:rgba(37,99,235,.42); }
+#lot-sheet .ds-key { padding:6px 14px; font-size:12px; color:#cbd5e1; border-bottom:1px solid var(--border); }
 #lot-sheet-grid td.p { white-space:nowrap; }
 #lot-sheet-grid td.p input { width:calc(100% - 66px); }
 #lot-sheet-grid .s { display:inline-block; width:62px; padding-left:4px; box-sizing:border-box; }
@@ -2829,7 +2831,7 @@ function renderAuctionTable() {
     });
   }
   if (!lots.length) {
-    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : riskOnly && auctionLotsCache.length ? 'No risk free lots (direct sales score 4) match on this day. Click 💎 Risk free to turn that filter off.' : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
+    document.getElementById('auction-list').innerHTML = `<div style="color:var(--muted);font-size:12px;padding:12px;">${lotSearch && auctionLotsCache.length ? `Nothing on this day matches "${escCell(lotSearch)}".` : riskOnly && auctionLotsCache.length ? 'No risk free lots (a direct sales 4 with a sold price) match on this day. Click 💎 Risk free to turn that filter off.' : lotsOnly && auctionLotsCache.length ? 'No lots flagged as LOT match in this session. Click 🏷️ LOTs to turn that filter off.' : deepOnly && !IS_EDITOR && auctionLotsCache.length ? 'No red-star lots match in this session. Click ★ Deep to turn that filter off.' : starredOnly && !IS_EDITOR && auctionLotsCache.length ? 'No starred lots in this session yet. Click ⭐ Starred to show all lots.' : grokDoneOnly && !IS_EDITOR && auctionLotsCache.length ? 'Grok hasn\'t finished any lots in this session yet. Click 🟡 Grok Done to show all lots.' : 'No lots captured yet for this session.'}</div>`;
     return;
   }
   const money = v => (v === null || v === undefined) ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
@@ -3096,7 +3098,24 @@ window.addEventListener('scroll', () => {
 // what it really sold for. Only a 4 (many recent sales of the exact item) is a RISK FREE BUY.
 const DS_LABEL = {1: '1 · No sales', 2: '2 · Similar only', 3: '3 · Exact, 1-2 sold', 4: '4 · Exact, lots sold'};
 const DS_PCT = {4: 0.5, 3: 0.3, 2: 0.25};
-function isRiskFree(l) { return Number(l.direct_sales_score) === 4; }
+// A LOT with scored lines in its itemized sheet takes its floor from the sheet: every scored
+// line's floor added up. Only the lines scored 4 count toward RISK FREE BUY.
+function sheetRoll(l) {
+  if (!l.is_bulk_lot) return null;
+  const r = {total: 0, by: {4: 0, 3: 0, 2: 0}, n: {4: 0, 3: 0, 2: 0, 1: 0}, scored: 0};
+  for (const d of sheetLines(l)) {
+    const s = Number(d.direct_sales_score);
+    if (!s) continue;
+    const v = lineFloor(d) || 0;
+    r.scored++; r.n[s]++; r.total += v; if (r.by[s] !== undefined) r.by[s] += v;
+  }
+  return r.scored ? r : null;
+}
+function lineFloor(d) {   // one sheet line: qty x what one sold for x the score's %
+  const pct = DS_PCT[d.direct_sales_score], p = _num(d.sold_price);
+  return pct && p > 0 ? Math.round(sheetQty(d) * p * pct) : null;
+}
+function isRiskFree(l) { const r = sheetRoll(l); return r ? r.by[4] > 0 : Number(l.direct_sales_score) === 4; }
 function lotFloor(l) {   // whole lot; null = no number yet
   const pct = DS_PCT[l.direct_sales_score], p = Number(l.direct_sold_price), q = Number(l.direct_sales_qty) || 1;
   return pct && p > 0 ? Math.round(p * q * pct) : null;
@@ -3109,11 +3128,18 @@ function _floorHtml(l) {
   return `$${v.toLocaleString()}<small>${DS_PCT[s] * 100}% of $${(Number(l.direct_sold_price) * q).toLocaleString()} sold${q > 1 ? ` (${q} × $${Number(l.direct_sold_price).toLocaleString()})` : ''}</small>`;
 }
 function riskFlagHtml(l) {
+  const r = sheetRoll(l);
+  if (r) {
+    const on4 = r.by[4] > 0;
+    return `<div class="rf-flag${on4 ? ' on' : ''}" id="lot-rf-${l.id}">${on4 ? `💎 RISK FREE BUY up to $${r.by[4].toLocaleString()}` : r.total ? `Direct sales floor: <b>$${r.total.toLocaleString()}</b>` : ''}</div>`;
+  }
   const v = lotFloor(l), on = isRiskFree(l);
   const t = on ? `💎 RISK FREE BUY${v === null ? ': needs sold price' : ` up to $${v.toLocaleString()}`}` : v !== null ? `Price floor: <b>$${v.toLocaleString()}</b>` : '';
   return `<div class="rf-flag${on ? ' on' : ''}" id="lot-rf-${l.id}">${t}</div>`;
 }
 function directCell(l) {
+  const r = sheetRoll(l);
+  if (r) return `<td style="min-width:140px;cursor:pointer;" onclick="openLotSheet('${l.id}')" title="Added up from the itemized sheet"><div class="ds-floor"><small>Floor price, direct eBay sales</small><span style="font-size:18px;">$${r.total.toLocaleString()}</span>${[4, 3, 2].filter(s => r.n[s]).map(s => `<small>${s}s: $${r.by[s].toLocaleString()} (${r.n[s]} line${r.n[s] === 1 ? '' : 's'})</small>`).join('')}${r.n[1] ? `<small>1s: no sales (${r.n[1]} line${r.n[1] === 1 ? '' : 's'})</small>` : ''}</div></td>`;
   const s = Number(l.direct_sales_score) || '';
   const no = 'autocomplete="off" data-lpignore="true" data-1p-ignore';
   return `<td style="min-width:140px;">
@@ -3379,7 +3405,7 @@ function escCell(v) { return (v === null || v === undefined) ? '' : String(v).re
 const SHEET_COLS = [
   ['item_name', 'Item', 215], ['quantity', 'Qty', 46],
   ['google_price', 'Google price', 132], ['ebay_price', 'eBay price', 126], ['sold_price', 'eBay sold price', 122],
-  ['liquidity_rating', 'Liquidity 1-5', 88], ['sell_price', 'Sell price (ea)', 95],
+  ['direct_sales_score', 'Direct sales 1-4', 100], ['sell_price', 'Sell price (ea)', 95],
   ['max_bid', 'Max to pay (line)', 108], ['part_number', 'Part #', 108],
   ['weight_lbs', 'Lbs (ea)', 62], ['item_description', 'Notes', 180],
 ];
@@ -3389,7 +3415,9 @@ const SHEET_SEARCH = {
   ebay_price: ['eBay', '#e53238', q => `https://www.ebay.com/sch/i.html?_nkw=${q}`],
   sold_price: ['Sold', '#2e8b57', q => `https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1`],
 };
-// Max to pay = qty x sell price / the multiple Alex wants for that liquidity score (12/26):
+// Max to pay = the Direct Sales floor (qty x eBay sold price x 50/30/25% for a 4/3/2). A line with
+// no score yet, a 1, or no sold price keeps the older liquidity estimate, shown with a ~ in front:
+// qty x sell price / the multiple for its old liquidity score.
 // 5 = 2x, 4 = 2.5x, 3 = 3x, 2 = 10x, 1 = pay nothing. If sell price is blank it falls back to
 // the eBay sold price, then the cheaper of the Google / eBay prices. No score = no number.
 const SHEET_MULT = {5: 2, 4: 2.5, 3: 3, 2: 10, 1: Infinity};
@@ -3400,11 +3428,13 @@ function sheetSell(d) {
   return [_num(d.sell_price), _num(d.sold_price)].find(v => v > 0) || (live.length ? Math.min(...live) : null);
 }
 function sheetAutoMax(d) {
+  const floor = lineFloor(d);
+  if (floor !== null) return floor;
   const mult = SHEET_MULT[String(d.liquidity_rating ?? '').split('/')[0].trim()];
   const each = sheetSell(d);
   return mult && each ? Math.round(sheetQty(d) * each / mult) : null;
 }
-function _maxHint(d) { const v = sheetAutoMax(d); return v === null ? '' : '$' + v.toLocaleString(); }
+function _maxHint(d) { const v = sheetAutoMax(d); return v === null ? '' : (lineFloor(d) === null ? '~$' : '$') + v.toLocaleString(); }
 // Captured lots carry one placeholder line that just repeats the title -- not a real line.
 function sheetLines(lot) {
   return (lot.items || [])
@@ -3513,8 +3543,8 @@ function _sheetSearch(d, f) {
   return t ? `<a href="${url(encodeURIComponent(t))}" target="_blank" rel="noopener" style="background:${bg};">${label}</a>` : `<a style="background:#334155;opacity:.5;">${label}</a>`;
 }
 function _sheetRowHtml(r, i) {
-  return `<tr data-i="${i}"><td class="n">${i + 1}</td>` + SHEET_COLS.map(([f, label]) =>
-    `<td${SHEET_SEARCH[f] ? ' class="p"' : ''}>${SHEET_SEARCH[f] ? `<span class="s" data-s="${f}">${_sheetSearch(r.d, f)}</span>` : ''}<input data-f="${f}" value="${escCell(r.d[f])}"${f === 'max_bid' ? ` placeholder="${_maxHint(r.d)}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'liquidity_rating' ? ' inputmode="numeric" title="5 = sells right away, pay up to half (2x) · 4 = 2.5x · 3 = 3x · 2 = 10x · 1 = pay nothing"' : ''} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore></td>`).join('')
+  return `<tr data-i="${i}"${lineFloor(r.d) !== null && Number(r.d.direct_sales_score) === 4 ? ' class="rf"' : ''}><td class="n">${i + 1}</td>` + SHEET_COLS.map(([f, label]) =>
+    `<td${SHEET_SEARCH[f] ? ' class="p"' : ''}>${SHEET_SEARCH[f] ? `<span class="s" data-s="${f}">${_sheetSearch(r.d, f)}</span>` : ''}<input data-f="${f}" value="${escCell(r.d[f])}"${f === 'max_bid' ? ` placeholder="${_maxHint(r.d)}" title="Calculated for you. Type a number to override it, clear it to go back."` : f === 'direct_sales_score' ? ' inputmode="numeric" title="eBay sold history: 4 = exact item, many recent sales (50%) · 3 = exact item, 1 or 2 sales (30%) · 2 = similar items only (25%) · 1 = no sales"' : ''} aria-label="${label}, line ${i + 1}" autocomplete="off" data-lpignore="true" data-1p-ignore></td>`).join('')
     + `${IS_EDITOR ? '' : `<td class="x">${r.id ? `<button onclick="deleteSheetRow(${i})" title="Delete line">✕</button>` : ''}</td>`}</tr>`;
 }
 function _sheetFoot() {
@@ -3543,6 +3573,7 @@ function _sheetDraw() {
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
+    <div class="ds-key"><b>Direct sales</b> (eBay sold history): <b>4</b> exact, many recent sales = 50% · <b>3</b> exact, 1 or 2 sales = 30% · <b>2</b> similar only = 25% · <b>1</b> no sales. Max to pay with a <b>~</b> is the old estimate, not based on sales.</div>
     <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n">#</th>${SHEET_COLS.map(([f, l, w]) => `<th style="min-width:${w}px;">${l}</th>`).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
       <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
@@ -3586,7 +3617,9 @@ function _sheetSave(sh, r, patch) {
 }
 // Recalculate this line's max while you type, before anything saves.
 function _sheetLiveMax(tr) {
-  const d = {}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
+  const row = _sheet && _sheet.rows[+tr.dataset.i];
+  const d = {liquidity_rating: row ? row.d.liquidity_rating : null}; tr.querySelectorAll('input').forEach(el => { d[el.dataset.f] = el.value; });
+  tr.classList.toggle('rf', Number(d.direct_sales_score) === 4 && lineFloor(d) !== null);
   tr.querySelector('input[data-f="max_bid"]').placeholder = _maxHint(d);
   tr.querySelectorAll('.s').forEach(s => { s.innerHTML = _sheetSearch(d, s.dataset.s); });
 }

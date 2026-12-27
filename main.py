@@ -7998,6 +7998,7 @@ async def flag_capture_lot_as_bulk(lot_id: str, request: Request, body: dict = B
 # line and only holds a typed-in override; blank = the page calculates it (see sheetAutoMax).
 _SHEET_FIELDS = {"item_name": "text", "quantity": "text", "google_price": "num",
                  "ebay_price": "num", "sold_price": "num", "liquidity_rating": "text",
+                 "direct_sales_score": "score",
                  "sell_price": "num", "max_bid": "num", "part_number": "text", "weight_lbs": "num",
                  "item_description": "text"}
 
@@ -8020,6 +8021,10 @@ def _sheet_patch(body: dict) -> dict:
             if not math.isfinite(num):
                 raise HTTPException(400, f"'{t[:40]}' isn't a number")
             patch[k] = num
+        elif kind == "score":
+            if t not in ("1", "2", "3", "4"):
+                raise HTTPException(400, "Direct sales is a score from 1 to 4 (4 = exact item, many recent eBay sales)")
+            patch[k] = int(t)
         elif k == "liquidity_rating":
             score = t.split("/")[0].strip()
             if score not in ("1", "2", "3", "4", "5"):
