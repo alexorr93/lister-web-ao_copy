@@ -257,6 +257,16 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 .tile-grok-check.tagged::after, .tile-grok-check.actioned::after { content: '✓'; display:block; text-align:center; color: #0b1120; font-size: 13px; font-weight: 900; line-height: 19px; }
 .tile-grok-label { font-size: 11px; font-weight: 700; color: #a855f7; }
 .tile-grok-label.actioned { color: #eab308; }
+/* 12/27: Claude tag. orange = waiting, blue = working on it, yellow = done, red = didn't work */
+.tile-claude-toggle { display:flex; align-items:center; gap:5px; margin-left:10px; flex-shrink:0; cursor:pointer; user-select:none; font-size:11px; font-weight:700; color:#f97316; }
+.tile-claude-toggle i { width:20px; height:20px; border-radius:5px; border:1.5px solid currentColor; font-style:normal; text-align:center; font-size:13px; font-weight:900; line-height:18px; box-sizing:border-box; }
+.tile-claude-toggle.working { color:#38bdf8; } .tile-claude-toggle.actioned { color:#eab308; } .tile-claude-toggle.failed { color:#ef4444; }
+.tile-claude-toggle.tagged i, .tile-claude-toggle.working i, .tile-claude-toggle.actioned i, .tile-claude-toggle.failed i { background:currentColor; }
+.tile-claude-toggle i::after { color:#0b1120; } .tile-claude-toggle.tagged i::after, .tile-claude-toggle.actioned i::after { content:'✓'; } .tile-claude-toggle.working i::after { content:'…'; } .tile-claude-toggle.failed i::after { content:'!'; }
+.tile-claude-toggle + .tile-done-toggle { margin-left:10px; }
+.tile-claude-note { flex-basis:100%; font-size:12px; line-height:1.4; color:#e2e8f0; background:#161925; border-left:3px solid #eab308; border-radius:6px; padding:7px 9px; white-space:pre-line; overflow-wrap:anywhere; cursor:text; }
+.tile-claude-note.failed { border-left-color:#ef4444; }
+.editor-mode .tile-claude-toggle, .editor-mode .tile-claude-note { display:none !important; }
 .qty-row { display: flex; align-items: center; background: #161925; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
 .qty-btn { width: 20px; height: 20px; background: none; border: none; cursor: pointer; font-size: 12px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
 .qty-btn.minus { color: var(--red); }
@@ -1622,10 +1632,12 @@ function renderTiles() {
           <div class="tile-grok-check ${l.grok_state||''}" id="grok-check-${l.id}"></div>
           <span class="tile-grok-label ${l.grok_state==='actioned'?'actioned':''}" id="grok-label-${l.id}">Grok</span>
         </div>
+        <div class="tile-claude-toggle ${l.claude_state||''}" id="claude-tag-${l.id}" onclick="event.stopPropagation();toggleClaude('${l.id}')" title="Click to have Claude fill out this card. Orange = waiting · Blue = working on it · Yellow = done · Red = didn't work, click to retry"><i></i><span>Claude</span></div>
         <div class="tile-done-toggle" onclick="event.stopPropagation();toggleDone('${l.id}')">
           <div class="tile-done-check${l.marked_done?' checked':''}" id="done-check-${l.id}"></div>
           <span class="tile-done-label">Done</span>
         </div>
+        ${l.claude_note && (l.claude_state === 'actioned' || l.claude_state === 'failed') ? `<div class="tile-claude-note ${l.claude_state}" onclick="event.stopPropagation()">${String(l.claude_note).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>` : ''}
       </div>
     </div>`;
   });
@@ -2206,6 +2218,20 @@ function toggleGrok(id) {
         body: JSON.stringify({state: next})})
     .then(r => { if (!r.ok) throw new Error(r.status); })
     .catch(() => { l.grok_state = cur; paint(cur); });
+}
+// Claude tag: off -> on asks Claude to fill out the card. Clicking a tagged / working / done card
+// clears it; clicking a red one tries again.
+function toggleClaude(id) {
+  id = String(id);
+  const l = listings.find(x => String(x.id) === id);
+  if (!l) return;
+  const cur = l.claude_state || null, on = cur === null || cur === 'failed';
+  const paint = st => { const e = document.getElementById('claude-tag-' + id); if (e) e.className = 'tile-claude-toggle ' + (st || ''); };
+  l.claude_state = on ? 'tagged' : null; paint(l.claude_state);
+  listingsMutationEpoch++;
+  fetch(`/api/listings/${id}/claude-state`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on})})
+    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); listingsMutationEpoch++; })
+    .catch(e => { l.claude_state = cur; paint(cur); toast(e.message, 'error'); });
 }
 function toggleTrash(id) {
   id = String(id);

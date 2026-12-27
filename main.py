@@ -5429,6 +5429,76 @@ async def _notify_grok_webhook(item_id: str, title: str):
     except Exception as e:
         print(f"[grok-webhook] card {item_id} failed: {type(e).__name__}: {e}", flush=True)
 
+# ── CLAUDE TAG (12/27) ────────────────────────────────────────────────────
+# Same idea as the Grok tag. States: None / 'tagged' (orange, waiting) / 'working' (blue,
+# Claude has it) / 'actioned' (yellow, done) / 'failed' (red). The tag IS the queue: one ping
+# starts a Claude run, which takes tagged cards one by one through the claude_next_card() /
+# claude_finish_card() database functions. Those only write listed fields on drafts and can't publish.
+_claude_ping_tasks = {}
+
+@app.post("/api/listings/{item_id}/claude-state")
+async def set_claude_state(item_id: str, body: dict = Body(...), request: Request = None):
+    import asyncio
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    if get_session_role(request) == "editor":
+        raise HTTPException(403, "Owner only")
+    on = bool(body.get("on"))
+    if on and not (os.environ.get("CLAUDE_FIRE_URL", "").strip() and os.environ.get("CLAUDE_FIRE_TOKEN", "").strip()):
+        raise HTTPException(503, "Claude isn't connected yet (CLAUDE_FIRE_URL / CLAUDE_FIRE_TOKEN not set in Railway)")
+    from datetime import datetime, timezone
+    patch = {"claude_state": "tagged" if on else None, "claude_note": None, "claude_at": datetime.now(timezone.utc).isoformat()}
+    def _save():
+        cur = supabase.table("listings").select("ebay_status,shopify_status").eq("id", item_id).eq("business_id", business_id).limit(1).execute().data
+        if not cur:
+            raise HTTPException(404, "listing not found")
+        if on and ((cur[0].get("ebay_status") or "") in ("published", "scheduled") or cur[0].get("shopify_status") == "active"):
+            raise HTTPException(409, "This card is already live, so Claude can't edit it")
+        supabase.table("listings").update(patch).eq("id", item_id).eq("business_id", business_id).execute()
+    await asyncio.to_thread(_save)
+    if on:
+        # Tag ten cards in a row = one ping, sent once you've stopped tagging for 8 seconds.
+        old = _claude_ping_tasks.get(business_id)
+        if old and not old.done():
+            old.cancel()
+        _claude_ping_tasks[business_id] = asyncio.create_task(_ping_claude_soon(business_id))
+    return {"ok": True, "claude_state": patch["claude_state"]}
+
+async def _ping_claude_soon(business_id: str):
+    import asyncio
+    await asyncio.sleep(8)
+    _claude_ping_tasks.pop(business_id, None)   # past this point a new tag starts its own ping
+    err = await _ping_claude()
+    if err:   # never leave a card looking like it's waiting on Claude when nothing was sent
+        def _fail():
+            supabase.table("listings").update({"claude_state": "failed", "claude_note": f"Couldn't reach Claude: {err}. Click to try again."})\
+                .eq("business_id", business_id).eq("claude_state", "tagged").execute()
+        await asyncio.to_thread(_fail)
+
+async def _ping_claude() -> str:
+    """Starts one Claude run. Returns '' if it started, else why not. A double start is harmless:
+    each card is handed out once."""
+    import asyncio, httpx
+    err = ""
+    for wait in (0, 3, 10):
+        await asyncio.sleep(wait)
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(os.environ["CLAUDE_FIRE_URL"].strip(), json={"text": "Lister cards are tagged for Claude."}, headers={
+                    "Authorization": "Bearer " + os.environ["CLAUDE_FIRE_TOKEN"].strip().removeprefix("Bearer ").strip(),
+                    "anthropic-version": "2023-06-01", "anthropic-beta": "experimental-cc-routine-2026-04-01"})
+            print(f"[claude-ping] HTTP {r.status_code}", flush=True)
+            if r.status_code < 300:
+                return ""
+            err = {401: "the token is wrong", 404: "the task wasn't found", 429: "hourly limit reached"}.get(r.status_code, f"HTTP {r.status_code}")
+            if r.status_code < 500:
+                return err
+        except Exception as e:
+            err = type(e).__name__
+            print(f"[claude-ping] failed: {err}: {e}", flush=True)
+    return err
+
 @app.post("/api/listings/{item_id}/field-mark")
 async def set_field_mark(item_id: str, body: dict = Body(...), request: Request = None):
     """Persists the per-field review colour (yellow = changed, pink = reviewed)
