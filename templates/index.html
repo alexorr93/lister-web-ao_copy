@@ -355,11 +355,14 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet-grid input[data-f="max_bid"] { font-weight:700; }
 #lot-sheet-grid input:focus { box-shadow:inset 0 0 0 2px #3b82f6; background:#111c33; }
 #lot-sheet-grid input.bad { box-shadow:inset 0 0 0 2px #ef4444; }
-.lts { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:8px; min-width:290px; max-width:760px; }
+.lts { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:8px; min-width:290px; max-width:900px; }
 .lt { position:relative; background:rgba(15,23,42,.6); border:1px solid #334155; border-radius:9px; padding:9px 11px; outline:none; }
 .lt b { display:block; font-size:21px; line-height:1.3; color:#f8fafc; }
 .lt > small { display:block; font-size:11px; color:#cbd5e1; }
 .lt > .unp { color:#fbbf24; font-weight:700; }
+.lt.split { grid-column:span 2; } .lt.split > small { font-size:11px; }
+.lt .halves { display:grid; grid-template-columns:1fr 1fr; gap:10px; } .lt .halves small { display:block; font-size:11px; color:#cbd5e1; }
+.lt .halves .up { border-left:1px solid #334155; padding-left:10px; } .lt .halves .up b { color:#fbbf24; }
 .lt.rf { border-color:#3b82f6; }
 .lt-note { font-size:11px; color:#94a3b8; margin:6px 0; }
 .lt-old { font-size:11px; color:#cbd5e1; max-width:760px; } .lt-old summary { cursor:pointer; color:#94a3b8; } .lt-old div { margin-top:5px; overflow-wrap:anywhere; }
@@ -3182,7 +3185,10 @@ function lotNumbersCell(l) {
   return `<td colspan="5" style="vertical-align:top;"><div class="lts">
       ${tile('rf rf-hov', '💎 Risk Free buy', r.risk > 0 ? $(asBid(r.risk)) : '–', r.risk > 0 ? '4s + 3s, proven sales only' : none, r.risk > 0 ? _rfTip(r) : '')}
       ${tile('', 'Floor Price buy', r.maxed ? $(r.max) : '–', r.maxed ? 'most to pay, long run' : none)}
-      ${tile('', 'Sell price (eBay)', r.priced ? $(r.sell) : '–', !r.lines ? none : r.scored ? 'has sold before' : 'sales not checked yet', `${r.unproven > 0 ? `<small class="unp">+ ${$(r.unproven)} never sold, asking price</small>` : ''}${r.unpriced ? `<small>${r.unpriced} line${r.unpriced === 1 ? ' has' : 's have'} no price yet</small>` : ''}`)}
+      <div class="lt split"><small>Sell price (eBay)</small><div class="halves">
+        <div><b>${r.priced ? $(r.sell) : '–'}</b><small>${!r.lines ? none : r.scored ? 'Proven: has sold before' : 'Sales not checked yet'}</small></div>
+        <div class="up"><b>${r.priced || r.unproven > 0 ? $(r.sell + r.unproven) : '–'}</b><small>${r.lines ? 'With unproven: if never-sold items sell too' : none}</small></div>
+      </div>${r.unpriced ? `<small>${r.unpriced} line${r.unpriced === 1 ? ' has' : 's have'} no price yet</small>` : ''}</div>
       ${tile('', '% unfound', r.qty ? Math.round(100 * r.unknown / r.qty) + '%' : '–', r.qty ? `${r.unknown.toLocaleString()} of ${r.qty.toLocaleString()} pieces` : none)}
     </div><div class="lt-note">Buy prices are your bid, with the ${BUYER_PREMIUM * 100}% premium already taken off.</div>
     ${old.length ? `<details class="lt-old"><summary>Old notes</summary>${old.map(o => `<div><b>${o[0]}${o[1] ? ': ' + escCell(o[1]) : ''}</b> ${escCell(o[2])}</div>`).join('')}</details>` : ''}</td>`;
