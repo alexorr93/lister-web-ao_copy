@@ -320,6 +320,7 @@ select.field-input { background: #fff; color: #0f172a; }
 /* one page scrollbar only: header sticks just under the 52px sticky nav */
 html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #auction-scroll .pdf-result-table { margin-top:0; }
+.lsort { cursor:pointer; user-select:none; color:#e2e8f0; white-space:nowrap; } .lsort.sub { color:var(--muted); font-size:9px; } .lsort:hover { color:#fff; } .lsort.on, .lsort.sub.on { color:#60a5fa; }
 #auction-scroll thead th { position:sticky; top:52px; z-index:5; box-shadow:0 1px 0 var(--border); }
 .grok-input { width:100%; font-size:11px; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px; margin-bottom:3px; box-sizing:border-box; }
 /* Grok editor login: everything except viewing lots + entering values is hidden.
@@ -2673,16 +2674,59 @@ function lotNumberSortKey(lotNumber) {
   return [m ? parseInt(m[0], 10) : Infinity, s];
 }
 
-function toggleLotSort() {
-  lotSortDir = lotSortDir === null ? 'asc' : (lotSortDir === 'asc' ? 'desc' : null);
-  _saveView({sort: lotSortDir});
+// Main table sort. Each header's top line is the LOT number box under it, the lower line is the
+// single-lot field. 'lot' = by lot number. Dollars go biggest first, text goes A to Z; click again to
+// flip, a third time for the original order. Lots with nothing in that column stay at the bottom.
+let lotSortKey = (!IS_EDITOR && _loadView().sortKey) || 'lot';
+const LOT_TEXT_SORTS = ['items', 'notes'];
+const _oneLot = (l, f) => l.is_bulk_lot ? null : f(l), _soldTotal = l => (_num(l.direct_sold_price) || 0) * (_num(l.direct_sales_qty) || 1);
+const LOT_SORTS = {
+  risk: (l, r) => r ? asBid(r.risk) : asBid(_soldTotal(l) * (RF_PCT[l.direct_sales_score] || 0)),
+  floor: (l, r) => r ? r.max : lotFloor(l),
+  sell: (l, r) => r ? r.sell : Number(l.direct_sales_score) > 1 ? _soldTotal(l) : null,
+  unproven: (l, r) => r ? r.sell + r.unproven : _soldTotal(l),
+  unfound: (l, r) => r && r.qty ? r.unknown / r.qty || 1e-9 : null,   // a real 0% still counts as a number
+  direct: l => _oneLot(l, x => _num(x.direct_sales_score)),
+  resale: l => _oneLot(l, x => ((_num(x.resale_value_low) || 0) + (_num(x.resale_value_high) || _num(x.resale_value_low) || 0)) / 2),
+  liquidity: l => _oneLot(l, x => { const t = String(x.liquidity_rating || '').toLowerCase(); return /high|fast/.test(t) ? 3 : /med/.test(t) ? 2 : t ? 1 : null; }),
+  weight: l => _oneLot(l, x => _num(x.weight_lbs)), maxbid: l => _oneLot(l, x => _num(x.max_bid)),
+  items: l => { const i = sheetLines(l)[0] || (l.items || [])[0] || {}; return String(i.item_name || i.part_number || '').trim(); },
+  notes: l => String(l.notes || '').trim(),
+};
+function toggleLotSort(key = 'lot') {
+  const first = key === 'lot' || LOT_TEXT_SORTS.includes(key) ? 'asc' : 'desc', flip = first === 'asc' ? 'desc' : 'asc';
+  lotSortDir = key !== lotSortKey || !lotSortDir ? first : lotSortDir === first ? flip : null;
+  lotSortKey = key; _lotOrder = null;
+  _saveView({sort: lotSortDir, sortKey: lotSortKey});
+  if (key !== 'lot') { _markUser('sort'); window.scrollTo(0, 0); }   // show the top of the new order
   renderAuctionTable();
 }
-
-function lotSortArrow() {
-  if (lotSortDir === 'asc') return ' ▲';
-  if (lotSortDir === 'desc') return ' ▼';
-  return ' ⇅';
+function lotSortArrow(key = 'lot') { return lotSortKey !== key || !lotSortDir ? ' ⇅' : lotSortDir === 'asc' ? ' ▲' : ' ▼'; }
+function _lotSortVals(lots) {
+  const f = LOT_SORTS[lotSortKey], m = new Map();
+  lots.forEach(l => m.set(l.id, f(l, sheetRoll(l)) || null));
+  return m;
+}
+// The order is worked out when you sort, then held while you're down the page, so a lot never moves
+// out from under you because its number changed (you or Grok saved something). Back at the top it catches up.
+let _lotOrder = null;  // {sig, pos: Map(lot id -> place)}
+function sortLotsBy(lots) {
+  const sig = [activeSession, lotSortKey, lotSortDir].join('|');
+  if (!_lotOrder || _lotOrder.sig !== sig || (window.scrollY < 150 && !_typingInAuction())) {
+    const v = _lotSortVals(auctionLotsCache), dir = lotSortDir === 'asc' ? 1 : -1;
+    const all = auctionLotsCache.slice().sort((a, b) => {
+      const x = v.get(a.id), y = v.get(b.id);
+      if (x === null || y === null) return (x === null) - (y === null);
+      return (typeof x === 'string' ? x.localeCompare(y, undefined, {numeric: true, sensitivity: 'base'}) : x - y) * dir;
+    });
+    _lotOrder = {sig, pos: new Map(all.map((l, i) => [l.id, i]))};
+  }
+  const p = l => _lotOrder.pos.has(l.id) ? _lotOrder.pos.get(l.id) : 1e9;
+  return lots.slice().sort((a, b) => p(a) - p(b));
+}
+function _lotTh(top, bottom, metric, tip) {   // [key, label] for LOTs over [key, label] for single lots
+  const part = ([k, t], sub) => `<span class="lsort${sub ? ' sub' : ''}${lotSortKey === k && lotSortDir ? ' on' : ''}" onclick="toggleLotSort('${k}')" title="Sort by ${t}">${t}${lotSortArrow(k)}</span>`;
+  return `<th${tip ? ` title="${tip}"` : ''}>${part(top)}<div>${part(bottom, true)}${metric ? metricRunBtn(metric) : ''}</div></th>`;
 }
 
 let grokDoneOnly = !!_loadView().grokDone;
@@ -2853,7 +2897,8 @@ function renderAuctionTable() {
   if (riskOnly) lots = lots.filter(isRiskFree);
   if (lotSearch) lots = lots.filter(lotSearchTest(lotSearch));
   _paintLotSearch(lots.length);
-  if (lotSortDir) {
+  if (lotSortDir && lotSortKey !== 'lot') lots = sortLotsBy(lots);
+  else if (lotSortDir) {
     lots = lots.slice().sort((a, b) => {
       const [an, as_] = lotNumberSortKey(a.lot_number);
       const [bn, bs] = lotNumberSortKey(b.lot_number);
@@ -2957,7 +3002,7 @@ function renderAuctionTable() {
   // table -- every row and photo torn down and re-laid-out -- which made the page
   // jump up and down. When the table frame is unchanged, patch only the rows whose
   // HTML changed and leave every other row (and its loaded photo) untouched.
-  const _frame = [activeSession, lotSelectMode, selectedLotIds.size, lotSortDir, IS_EDITOR, selectToolbar.length].join('|');
+  const _frame = [activeSession, lotSelectMode, selectedLotIds.size, lotSortDir, lotSortKey, IS_EDITOR, selectToolbar.length].join('|');
   const _tbody = _prevBox && _prevBox.dataset.frame === _frame && _prevBox.dataset.session === activeSession
     ? _prevBox.querySelector('tbody') : null;
   if (_tbody) {
@@ -3021,6 +3066,7 @@ function renderAuctionTable() {
           ${lotSelectMode ? `<th><input type="checkbox" onclick="toggleSelectAllLots(this)"></th>` : ''}
           <th></th>
           <th style="cursor:pointer;user-select:none;" onclick="toggleLotSort()" title="Sort by lot number">Lot${lotSortArrow()}</th>
+          ${IS_EDITOR ? `
           <th>Itemization</th>
           <th title="1 = exact item never sold, 2 = exact item sold once or over 90 days ago, 3 = 2+ recent exact sales, 4 = 2+ recent exact sales and elastic">Direct Sales</th>
           <th>Resale Value ${metricRunBtn('resale_value')}</th>
@@ -3028,6 +3074,14 @@ function renderAuctionTable() {
           <th>Weight ${metricRunBtn('weight')}</th>
           <th>Max Price to Pay ${metricRunBtn('max_bid')}</th>
           <th>Notes</th>
+          ` : `
+          <th><span class="lsort${lotSortKey === 'items' && lotSortDir ? ' on' : ''}" onclick="toggleLotSort('items')" title="Sort A to Z">Itemization${lotSortArrow('items')}</span></th>
+          ${_lotTh(['risk', 'Risk Free'], ['direct', 'Direct sales'])}
+          ${_lotTh(['floor', 'Floor Price'], ['resale', 'Resale value'], 'resale_value')}
+          ${_lotTh(['sell', 'Sell: proven'], ['liquidity', 'Liquidity'], 'liquidity')}
+          ${_lotTh(['unproven', 'Sell: with unproven'], ['weight', 'Weight'], 'weight')}
+          ${_lotTh(['unfound', '% unfound'], ['maxbid', 'Max price to pay'], 'max_bid')}
+          <th><span class="lsort${lotSortKey === 'notes' && lotSortDir ? ' on' : ''}" onclick="toggleLotSort('notes')" title="Sort A to Z">Notes${lotSortArrow('notes')}</span></th>`}
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
