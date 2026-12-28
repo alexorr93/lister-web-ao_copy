@@ -381,6 +381,8 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 #lot-sheet-grid tr td.calc b.off { color:#64748b; font-weight:400; } #lot-sheet-grid td.calc b.miss, #lot-sheet-grid td.calc b.miss + small { color:#f87171; }
 #lot-sheet-grid td.floor input { padding-bottom:0; } #lot-sheet-grid td.floor small { padding:0 8px 6px; }
 #lot-sheet-grid td.sc input { font-weight:700; text-align:center; }
+#lot-sheet-grid th, #lot-sheet-grid td { overflow:hidden; text-overflow:ellipsis; } #lot-sheet-grid td small, #lot-sheet-grid td.calc b { overflow:hidden; text-overflow:ellipsis; }
+#lot-sheet-grid .rz { position:absolute; top:0; right:0; bottom:0; width:9px; cursor:col-resize; touch-action:none; } #lot-sheet-grid .rz:hover, #lot-sheet-grid .rz.on { background:#3b82f6; } @media (pointer:coarse) { #lot-sheet-grid .rz { width:18px; } }
 #lot-sheet-grid th.so { cursor:pointer; } #lot-sheet-grid th.so:hover { color:#fff; }
 #lot-sheet-grid tbody td.n { padding-top:10px; } #lot-sheet-grid tfoot td.calc { padding:9px 8px; }
 #lot-sheet-grid th.extra { color:#64748b; } #lot-sheet-grid tbody td.extra input { color:#94a3b8; }
@@ -3547,11 +3549,49 @@ function sheetLines(lot) {
     .filter(it => it.sort_order != null || (it.item_name || '').trim() !== (lot.title || '').trim())
     .slice().sort((a, b) => (a.sort_order ?? -1) - (b.sort_order ?? -1) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
 }
+// Column widths, like Excel: drag a header's right edge, double-click it to fit the contents.
+// Remembered on this device only, so the phone and the computer can differ.
+let _sheetDrag = false, _sheetColW = {};
+try { _sheetColW = JSON.parse(localStorage.getItem('lotSheetColW')) || {}; } catch (e) {}
+function _sheetSaveW() { try { localStorage.setItem('lotSheetColW', JSON.stringify(_sheetColW)); } catch (e) {} }
+function _sheetSetW(k, w) { _sheetColW[k] = Math.max(36, Math.min(1200, Math.round(w))); _sheetApplyW(); }
+function _sheetApplyW() {
+  const g = document.getElementById('lot-sheet-grid'), cols = [...g.querySelectorAll('col')];
+  let sum = 0;
+  cols.forEach(c => { const w = _sheetColW[c.dataset.k] || +c.dataset.w; c.style.width = w + 'px'; sum += w; });
+  g.style.width = sum + 'px';
+}
+function _sheetSizeCols() {  // let the browser size the columns once, then lock them so they can be dragged
+  const g = document.getElementById('lot-sheet-grid'), ths = [...g.querySelectorAll('thead th')], cols = [...g.querySelectorAll('col')];
+  const w = ths.map(t => Math.ceil(t.getBoundingClientRect().width / (g.getBoundingClientRect().width / g.offsetWidth || 1)));
+  cols.forEach((c, i) => { c.dataset.w = w[i]; }); ths.forEach(t => { t.style.minWidth = '0'; });
+  g.style.tableLayout = 'fixed'; _sheetApplyW();
+}
+function _sheetFitCol(k) {
+  const g = document.getElementById('lot-sheet-grid'), i = [...g.querySelectorAll('col')].findIndex(c => c.dataset.k === k), cx = document.createElement('canvas').getContext('2d');
+  const len = (el, t) => { const st = getComputedStyle(el); cx.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`; return cx.measureText(t).width; };
+  let w = 0;
+  g.querySelectorAll('tr').forEach(tr => {
+    const td = tr.children[i]; if (!td) return;
+    const inp = td.querySelector('input'), extra = td.querySelector('.s') ? 66 : 0;
+    if (inp) w = Math.max(w, len(inp, inp.value || inp.placeholder) + extra);
+    td.childNodes.forEach(n => { if (n.nodeType === 3) w = Math.max(w, len(td, n.textContent)); else if (['B', 'SMALL'].includes(n.nodeName)) w = Math.max(w, len(n, n.textContent)); });
+  });
+  _sheetSetW(k, w + 20); _sheetSaveW();
+}
+function _sheetGrip(e, k) {
+  if (e.button) return;
+  e.preventDefault(); e.stopPropagation();
+  const h = e.currentTarget, th = h.parentNode, x0 = e.clientX, w0 = th.offsetWidth, z = th.getBoundingClientRect().width / w0 || 1;
+  _sheetDrag = true; h.classList.add('on'); h.setPointerCapture(e.pointerId);
+  h.onpointermove = m => { if (Math.abs(m.clientX - x0) > 1) _sheetSetW(k, w0 + (m.clientX - x0) / z); };
+  h.onpointerup = h.onpointercancel = () => { _sheetDrag = false; h.classList.remove('on'); h.onpointermove = h.onpointerup = h.onpointercancel = null; _sheetSaveW(); };
+}
 let _sheet = null;  // {lotId, rows: [{id, d, q}], pending, lastSave}
 function _sheetLot() { return _sheet && (auctionLotsCache.find(l => l.id === _sheet.lotId) || _sheet.lot); }
 function _sheetBusy() {
   const a = document.activeElement;
-  return _sheet.pending > 0 || Date.now() - _sheet.lastSave < 8000 || !!(a && a.closest && a.closest('#lot-sheet-grid'));
+  return _sheetDrag || _sheet.pending > 0 || Date.now() - _sheet.lastSave < 8000 || !!(a && a.closest && a.closest('#lot-sheet-grid'));
 }
 function openLotSheet(lotId) {
   const lot = auctionLotsCache.find(l => l.id === lotId);
@@ -3686,10 +3726,11 @@ function _sheetDraw() {
       ${IS_EDITOR ? '' : `<button ${btn} id="sheet-grok" onclick="sheetSendToGrok()">${_sheetGrokLabel(lot.grok_state)}</button>
       <button ${btn} onclick="unflagLot()">Not a LOT</button>`}
       <span id="sheet-status"></span></div>
-    <div class="ds-key"><table><tr><th>Score</th><th>What it means</th><th>Risk Free</th><th>Floor</th></tr>${[[4, 'exact item, 2+ recent sales, and a lower price brings new buyers'], [3, 'exact item, 2+ recent sales'], [2, 'exact item sold, but once or over 90 days ago'], [1, 'exact item never sold: uses the lowest price found anywhere']].map(([n, t]) => `<tr><td><b>${n}</b></td><td>${t}</td><td>${RF_PCT[n] ? RF_PCT[n] * 100 + '%' : '–'}</td><td>${Math.round(DS_PCT[n] * 100)}%</td></tr>`).join('')}</table><div>Each buy price = % × qty × price, less the ${Math.round(BUYER_PREMIUM * 100)}% premium. Risk Free uses the lowest sold price.${IS_EDITOR ? '' : ' Click any column name to sort by it, again to flip it, # for the original order.'}</div></div>
-    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><thead><tr><th class="n"${IS_EDITOR ? '' : ' onclick="sortSheet(null)" style="cursor:pointer;" title="Original order"'}>#</th>${SHEET_COLS.map(([f, l, w, k]) => { const so = !IS_EDITOR; return `<th class="${k || ''}${f === 'item_name' ? ' it' : ''}${so ? ' so' : ''}" style="min-width:${w}px;"${so ? ` onclick="sortSheet('${f}')"` : ''}>${l}${so && _sheetSort === f ? (_sheetAsc ? ' ▲' : ' ▼') : ''}</th>`; }).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
+    <div class="ds-key"><table><tr><th>Score</th><th>What it means</th><th>Risk Free</th><th>Floor</th></tr>${[[4, 'exact item, 2+ recent sales, and a lower price brings new buyers'], [3, 'exact item, 2+ recent sales'], [2, 'exact item sold, but once or over 90 days ago'], [1, 'exact item never sold: uses the lowest price found anywhere']].map(([n, t]) => `<tr><td><b>${n}</b></td><td>${t}</td><td>${RF_PCT[n] ? RF_PCT[n] * 100 + '%' : '–'}</td><td>${Math.round(DS_PCT[n] * 100)}%</td></tr>`).join('')}</table><div>Each buy price = % × qty × price, less the ${Math.round(BUYER_PREMIUM * 100)}% premium. Risk Free uses the lowest sold price.${IS_EDITOR ? '' : ' Click any column name to sort by it, again to flip it, # for the original order. Drag a column edge to resize, double-click it to fit.'}</div></div>
+    <div id="lot-sheet-scroll"><table id="lot-sheet-grid"><colgroup><col data-k="#">${SHEET_COLS.map(c => `<col data-k="${c[0]}">`).join('')}${IS_EDITOR ? '' : '<col data-k="x">'}</colgroup><thead><tr><th class="n"${IS_EDITOR ? '' : ' onclick="sortSheet(null)" style="cursor:pointer;" title="Original order"'}>#</th>${SHEET_COLS.map(([f, l, w, k]) => { const so = !IS_EDITOR; return `<th class="${k || ''}${f === 'item_name' ? ' it' : ''}${so ? ' so' : ''}" style="min-width:${w}px;"${so ? ` onclick="sortSheet('${f}')"` : ''}>${l}${so && _sheetSort === f ? (_sheetAsc ? ' ▲' : ' ▼') : ''}<span class="rz" title="Drag to resize, double-click to fit" onpointerdown="_sheetGrip(event,'${f}')" onclick="event.stopPropagation()" ondblclick="event.stopPropagation();_sheetFitCol('${f}')"></span></th>`; }).join('')}${IS_EDITOR ? '' : '<th></th>'}</tr></thead>
       <tbody>${_sheet.rows.map(_sheetRowHtml).join('')}</tbody><tfoot><tr>${_sheetFoot()}</tr></tfoot></table>
       <button class="btn" id="sheet-add" onclick="addSheetLines()">+ Add 10 lines</button></div></div>`;
+  _sheetSizeCols();
   const s = document.getElementById('lot-sheet-scroll'); s.scrollTop = y; s.scrollLeft = x;
 }
 function _sheetStatus(t, bad) { const e = document.getElementById('sheet-status'); if (e) { e.textContent = t; e.style.color = bad ? 'var(--red)' : 'var(--muted)'; } }
