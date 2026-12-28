@@ -405,6 +405,8 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 .rf-flag:empty { display:none; }
 tr.lot-starred > td { background: rgba(250, 204, 21, 0.18) !important; }
 tr.lot-riskfree > td { background:rgba(37,99,235,.42) !important; border-top:3px solid #3b82f6; border-bottom:3px solid #3b82f6; }
+/* Red star turns the whole row light red. It wins over yellow and blue fills; Risk Free keeps its blue lines. */
+tr.lot-deep > td { background:rgba(248,113,113,.30) !important; }
 </style>
 </head>
 <body class="{{ 'editor-mode' if is_editor else '' }}">
@@ -2845,6 +2847,7 @@ function _paintLotsBtn() {
   b.style.borderColor = lotsOnly ? '#f59e0b' : '';
 }
 function _paintDeepStar(lotId, on) {
+  document.getElementById(`lot-row-${lotId}`)?.classList.toggle('lot-deep', !!on);
   const btn = document.getElementById(`lot-deep-${lotId}`);
   if (btn) { btn.textContent = on ? '★' : '☆'; btn.style.color = on ? '#ef4444' : 'var(--muted)'; }
 }
@@ -2936,7 +2939,7 @@ function renderAuctionTable() {
     const selectCell = lotSelectMode
       ? `<td><input type="checkbox" ${selectedLotIds.has(lot.id) ? 'checked' : ''} onclick="toggleLotSelect(event,'${lot.id}')"></td>`
       : '';
-    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}${isRiskFree(lot) ? ' lot-riskfree' : ''}">
+    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}${isRiskFree(lot) ? ' lot-riskfree' : ''}${lot.is_double_deep ? ' lot-deep' : ''}">
       ${selectCell}
       <td>${imgHtml}</td>
       <td style="max-width:220px;">
