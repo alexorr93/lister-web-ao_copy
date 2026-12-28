@@ -12175,7 +12175,7 @@ async def add_photos_to_listing(item_id: str, request: Request):
         for idx, file in enumerate(files):
             contents = await file.read()
             dt = datetime.now()
-            fn = f"{dt.strftime('%d%m%y')}_{dt.strftime('%H%M%S')}_{idx}_extra.jpg"
+            fn = f"{dt.strftime('%d%m%y')}_{dt.strftime('%H%M%S')}_{str(group_id).replace('-', '')[:12]}_{idx}_extra.jpg"
             supabase.storage.from_("part-photos").upload(
                 path=fn, file=contents, file_options={"content-type": "image/jpeg", "upsert": "true"}
             )
@@ -12250,7 +12250,13 @@ async def upload_photo(request: Request):
         # exactly selection order regardless of network/arrival timing.
         batch_ts = form.get("batch_ts")
         dt = datetime.strptime(batch_ts, "%Y%m%d%H%M%S") if batch_ts else datetime.now()
-        fn  = f"{dt.strftime('%d%m%y')}_{dt.strftime('%H%M%S')}_{idx}.jpg"
+        # 12/28: group token in the name. Date+second+index alone is not unique --
+        # Fast Scan uploads one item while the scanner renames another in the same
+        # second, so two items got the same filename: one photo overwrote the other
+        # and the second item was skipped as "already produced a listing".
+        # Taken from group_id (not random) so a retried upload keeps the same name.
+        token = re.sub(r"[^0-9a-zA-Z]", "", gid)[:12]
+        fn  = f"{dt.strftime('%d%m%y')}_{dt.strftime('%H%M%S')}_{token}_{idx}.jpg"
         print(f"Uploading photo: {fn}, size={len(contents)}, group={gid}")
         # 9/27: runs off the event loop (was blocking the whole app per photo), and
         # is idempotent so the Intake page can safely retry a failed/aborted upload

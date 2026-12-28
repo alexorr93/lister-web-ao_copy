@@ -4838,7 +4838,8 @@ async function runFastScanGroups(groups) {
         fd.append('file', blob, 'photo_' + p + '.jpg');
         fd.append('group_id', gid);
         fd.append('index', p);
-        await fetch('/api/photos/upload', {method:'POST', body: fd});
+        const ur = await fetch('/api/photos/upload', {method:'POST', body: fd});
+        if (!ur.ok) throw new Error('photo upload failed');  // never submit an item with a missing photo
       }
       await api('POST', '/api/groups/submit', {group_id: gid, condition: fsCond, quantity: 1});
       el.dataset.gid = gid;
