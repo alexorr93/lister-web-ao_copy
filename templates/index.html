@@ -578,8 +578,13 @@ select.field-input { background: #fff; color: #0f172a; }
       <button class="btn" style="font-size:11px;padding:4px 8px;margin-left:6px;" onclick="unlockSuffixInput(this)" title="Click to type a custom 2nd half">✏️ Enable</button>
     </div>
     <div class="fastscan-cond">
-      <button class="fastscan-cond-btn" id="fs-cond-new" onclick="setFsCond('new')">✓ New</button>
-      <button class="fastscan-cond-btn" id="fs-cond-used" onclick="setFsCond('used')">Used</button>
+      <button class="fastscan-cond-btn" id="fs-cond-new" onclick="setUpCondition('new')">✓ New</button>
+      <button class="fastscan-cond-btn" id="fs-cond-used" onclick="setUpCondition('used')">Used</button>
+    </div>
+    <!-- 12/28: Fast Scan shares lot, condition and category with the Upload page: change it in either place, it changes in both -->
+    <div style="display:flex;gap:8px;margin-bottom:16px;">
+      <button class="btn catmode-btn" data-catmode="industrial" onclick="setCategoryMode('industrial')" style="flex:1;font-size:13px;padding:10px;">Business &amp; Industrial</button>
+      <button class="btn catmode-btn" data-catmode="motors" onclick="setCategoryMode('motors')" style="flex:1;font-size:13px;padding:10px;">Auto Parts</button>
     </div>
     <div class="fastscan-groupsize-row">
       <div>
@@ -3256,6 +3261,8 @@ function setUpCondition(c) {
   upCondition = c;
   document.getElementById('up-cond-used').className = 'btn' + (c==='used' ? ' btn-primary' : '');
   document.getElementById('up-cond-new').className  = 'btn' + (c==='new'  ? ' btn-primary' : '');
+  document.getElementById('fs-cond-new').className  = 'fastscan-cond-btn' + (c==='new'  ? ' active' : '');
+  document.getElementById('fs-cond-used').className = 'fastscan-cond-btn' + (c==='used' ? ' active' : '');
   _syncCamCondToggle();
   if (upBatchId) _saveUpSession();
 }
@@ -4694,14 +4701,10 @@ function downloadPdfCsv() {
 }
 
 // ── FAST SCAN ─────────────────────────────────────────────────
-var fsCond = 'new';
-
-function setFsCond(c) {
-  fsCond = c;
-  document.getElementById('fs-cond-new').className = 'fastscan-cond-btn' + (c==='new' ? ' active' : '');
-  document.getElementById('fs-cond-used').className = 'fastscan-cond-btn' + (c==='used' ? ' active' : '');
-}
-setFsCond('new');
+// Lot, condition, category, pricing mode and scan provider all come from the Upload
+// page's settings (one shared value each) -- Fast Scan has none of its own.
+document.getElementById('fs-cond-new').classList.toggle('active', upCondition === 'new');
+document.getElementById('fs-cond-used').classList.toggle('active', upCondition === 'used');
 
 // How many consecutive selected photos become ONE item (multiple angle shots of the
 // same physical item, still quantity 1) instead of the default one-photo-one-item.
@@ -4811,6 +4814,9 @@ function fastScanQueueItemHtml(urls, itemNum, variant) {
 
 async function runFastScanGroups(groups) {
   if (!groups.length) return;
+  // Locked in when the batch starts, so changing a setting mid-run can't split the batch.
+  const fsSet = {condition: upCondition, category_mode: categoryMode, pricing_mode: pricingMode,
+    extraction_provider: scanProvider, lot_sku: activeLotSku || '', lot_suffix: activeLotSuffix || ''};
   document.getElementById('fastscan-progress').style.display = '';
   const queue = document.getElementById('fastscan-queue');
   var _existingCount = queue.children.length;
@@ -4829,8 +4835,7 @@ async function runFastScanGroups(groups) {
     const el = items[i];
     el.innerHTML = fastScanQueueItemHtml(groupUrls[i], _existingCount+i+1, 'uploading');
     try {
-      const lotForThis = activeLotSku;
-      const gr = await api('POST', '/api/groups', {session_id: crypto.randomUUID(), condition: fsCond, extraction_provider: scanProvider, lot_sku: activeLotSku || '', lot_suffix: activeLotSuffix || ''});
+      const gr = await api('POST', '/api/groups', {session_id: crypto.randomUUID(), ...fsSet});
       const gid = gr.group_id || gr.id;
       for (let p = 0; p < groups[i].length; p++) {
         const blob = await compressForUpload(groups[i][p]);
@@ -4841,7 +4846,7 @@ async function runFastScanGroups(groups) {
         const ur = await fetch('/api/photos/upload', {method:'POST', body: fd});
         if (!ur.ok) throw new Error('photo upload failed');  // never submit an item with a missing photo
       }
-      await api('POST', '/api/groups/submit', {group_id: gid, condition: fsCond, quantity: 1});
+      await api('POST', '/api/groups/submit', {group_id: gid, condition: fsSet.condition, quantity: 1, category_mode: fsSet.category_mode});
       el.dataset.gid = gid;
       el.innerHTML = fastScanQueueItemHtml(groupUrls[i], _existingCount+i+1, 'success');
     } catch(e) {
