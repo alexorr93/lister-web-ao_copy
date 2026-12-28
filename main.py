@@ -7696,6 +7696,52 @@ async def update_capture_lot_values(lot_id: str, request: Request, body: dict = 
     res = supabase.table("auction_lots").update(patch).eq("id", lot_id).execute()
     return res.data[0] if res.data else {}
 
+# 12/27: Grok was ticking LOTs "done" with nothing checked. It now can't until every line has a
+# score with proof, or a blank score with notes saying what it opened and why it couldn't check.
+def _grok_missing(lot: dict, items: list) -> list:
+    """What still has to be filled in before Grok may mark this lot done. [] = really done."""
+    import re
+    ITEM_NO = re.compile(r"(?<!\d)\d{11,13}(?!\d)")
+    NO_LISTINGS = re.compile(r"\b(no|0|zero)\b[^.;\n]{0,80}\blistings?\b", re.I)
+    BLOCKED = re.compile(r"\bsold\b[^.;\n]{0,40}\b(blocked|couldn.?t|could not|can.?t|unable|sign.?in)", re.I)
+    num = lambda v: float(v) if str(v or "").replace(".", "", 1).isdigit() else 0
+    if not lot.get("is_bulk_lot"):
+        notes = " ".join(str(lot.get(k) or "") for k in ("resale_value_notes", "liquidity_notes", "weight_notes", "max_bid_notes"))
+        s = num(lot.get("direct_sales_score"))
+        if s >= 2 and not num(lot.get("direct_sold_price")):
+            return ["Direct sales is scored but the sold price is blank"]
+        if not s and not BLOCKED.search(notes):
+            return ["Direct sales score is blank and the notes don't say why the sold check couldn't be done"]
+        return []
+    title = str(lot.get("title") or "").strip()
+    name = lambda i: str(i.get("item_name") or "").strip()
+    # Same lines in the same order as the sheet Grok sees, so the line numbers match.
+    rows = sorted((i for i in items if i.get("sort_order") is not None or name(i) != title),
+                  key=lambda i: (i["sort_order"] if i.get("sort_order") is not None else -1, str(i.get("created_at") or "")))
+    unknown = [n for n, i in enumerate(rows) if re.match(r"\s*(unknown|unidentified|unclear)", name(i), re.I)]
+    out = []
+    if len(unknown) == len(rows):
+        return ["The sheet has no itemized lines. Open the sheet and enter one line per item"]
+    for n, i in enumerate(rows):
+        # The one "Unknown / unclear items" line at the end needs no sales check; nor do zeroed-out ones.
+        if n in unknown and (n == unknown[-1] or not num(i.get("quantity"))):
+            continue
+        if re.match(r"\[?\s*(duplicate|empty)", name(i), re.I) and not num(i.get("quantity")):
+            continue   # Grok can't delete lines, so it zeroes out its own duplicates
+        notes, s, why = str(i.get("item_description") or ""), num(i.get("direct_sales_score")), []
+        if s >= 2:
+            if not num(i.get("sold_price")): why.append("eBay sold price is blank")
+            if not ITEM_NO.search(notes): why.append("notes need the eBay item number of the sale")
+        elif s == 1:
+            if BLOCKED.search(notes): why.append("scored 1 but notes say the sold search was blocked. A 1 means you SAW the sold results and they were empty; otherwise leave it blank")
+            elif not re.search(r"\bsold|\bsolds\b|\bsales?\b", notes, re.I): why.append("notes need to say you saw the sold results and what they showed")
+        else:
+            if not (ITEM_NO.search(notes) or NO_LISTINGS.search(notes)): why.append("no score, and notes don't list the eBay item numbers you opened (or say there were 0 exact listings)")
+            if not BLOCKED.search(notes): why.append(("" if why else "no score, and ") + "notes don't say the sold search was blocked")
+        if why:
+            out.append(f"Line {n + 1} ({(i.get('part_number') or name(i))[:40]}): " + "; ".join(why))
+    return out
+
 @app.post("/api/auction/capture/lots/{lot_id}/grok-state")
 async def set_capture_lot_grok_state(lot_id: str, request: Request, body: dict = Body(...)):
     """Same states as Lister Intake tiles: None / 'tagged' (purple, owner wants Grok
@@ -7710,6 +7756,12 @@ async def set_capture_lot_grok_state(lot_id: str, request: Request, body: dict =
     if get_session_role(request) == "editor":
         if (lot.get("grok_state"), state) not in {("tagged", "actioned"), ("actioned", "tagged")}:
             raise HTTPException(403, "Grok can only mark a tagged lot as actioned (or undo that)")
+        if state == "actioned":
+            full = supabase.table("auction_lots").select("*").eq("id", lot_id).limit(1).execute().data[0]
+            items = supabase.table("auction_lot_items").select("*").eq("lot_id", lot_id).execute().data or []
+            missing = _grok_missing(full, items)
+            if missing:
+                raise HTTPException(409, {"message": "NOT DONE", "missing": missing})
     supabase.table("auction_lots").update({"grok_state": state}).eq("id", lot_id).execute()
     # Same as Lister Intake: owner switching a lot ON (purple) pings Grok's webhook.
     # Fire-and-forget, never blocks or undoes the save.
