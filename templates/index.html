@@ -405,6 +405,11 @@ html, body, #auction-list, #auction-scroll { overflow-anchor: none; }
 .rf-flag:empty { display:none; }
 tr.lot-starred > td { background: rgba(250, 204, 21, 0.18) !important; }
 tr.lot-riskfree > td { background:rgba(37,99,235,.42) !important; border-top:3px solid #3b82f6; border-bottom:3px solid #3b82f6; }
+/* Detailed itemization = light green row, over yellow and blue. A red star still wins. */
+tr.lot-detailed > td { background:rgba(74,222,128,.30) !important; }
+.lot-signoff { display:flex; align-items:center; gap:7px; margin-top:7px; font-size:11px; font-weight:700; color:#86efac; cursor:pointer; line-height:1.3; }
+.lot-signoff input { width:20px; height:20px; margin:0; flex-shrink:0; accent-color:#22c55e; cursor:pointer; }
+.lot-signoff small { display:block; font-size:10px; font-weight:400; color:var(--muted); }
 /* Red star turns the whole row light red. It wins over yellow and blue fills; Risk Free keeps its blue lines. */
 tr.lot-deep > td { background:rgba(248,113,113,.30) !important; }
 </style>
@@ -2939,7 +2944,7 @@ function renderAuctionTable() {
     const selectCell = lotSelectMode
       ? `<td><input type="checkbox" ${selectedLotIds.has(lot.id) ? 'checked' : ''} onclick="toggleLotSelect(event,'${lot.id}')"></td>`
       : '';
-    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}${isRiskFree(lot) ? ' lot-riskfree' : ''}${lot.is_double_deep ? ' lot-deep' : ''}">
+    return `<tr id="lot-row-${lot.id}" class="${lot.is_favorite ? 'lot-starred' : ''}${isRiskFree(lot) ? ' lot-riskfree' : ''}${lot.is_bulk_lot && lot.detailed_at ? ' lot-detailed' : ''}${lot.is_double_deep ? ' lot-deep' : ''}">
       ${selectCell}
       <td>${imgHtml}</td>
       <td style="max-width:220px;">
@@ -2962,7 +2967,7 @@ function renderAuctionTable() {
         <div class="lot-grok-toggle" onclick="toggleLotGrok('${lot.id}')" title="Purple = tagged for Grok · Yellow = Grok actioned it">
           <div class="lot-grok-check ${lot.grok_state||''}" id="lot-grok-check-${lot.id}"></div>
           <span class="lot-grok-label ${lot.grok_state==='actioned'?'actioned':''}" id="lot-grok-label-${lot.id}">Grok</span>
-        </div>${grokMissingHtml(lot.id)}
+        </div>${signoffHtml(lot)}${grokMissingHtml(lot.id)}
       </td>
       <td style="max-width:200px;font-size:11px;color:var(--text);">${itemsHtml}</td>
       ${lot.is_bulk_lot ? lotNumbersCell(lot) : directCell(lot) + (IS_EDITOR ? grokValueCells(lot) : `
@@ -3365,6 +3370,27 @@ function toggleLotGrok(lotId) {
       _grokMissing[lotId] = d.missing; renderAuctionTable();
       toast(`NOT DONE: ${d.missing.length} thing${d.missing.length === 1 ? '' : 's'} still to fix, listed under the Grok box`, 'error');
     });
+}
+// 12/28: tells the detailed itemization apart from the quick first run (both say Grok done).
+function signoffHtml(l) {
+  if (!l.is_bulk_lot) return '';
+  const at = l.detail_signed_off_at;
+  const when = at ? new Date(at).toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : l.detailed_at ? 'detailed, waiting on checker' : '';
+  return `<label class="lot-signoff"><input type="checkbox" id="lot-signoff-${l.id}" ${at ? 'checked' : ''} onchange="toggleLotSignoff('${l.id}', this)"><span>Detailed itemization signed off by checker${when ? `<small>${when}</small>` : ''}</span></label>`;
+}
+async function toggleLotSignoff(lotId, box) {
+  const l = auctionLotsCache.find(x => x.id === lotId), want = box.checked;
+  if (!l) return;
+  box.disabled = true;
+  try {
+    Object.assign(l, await api('POST', `/api/auction/capture/lots/${lotId}/detail-signoff`, {signed_off: want}));
+  } catch (e) {
+    box.checked = !want;
+    let d = ''; try { d = JSON.parse(e.message).detail; } catch (_) {}
+    toast('Sign-off not saved' + (typeof d === 'string' && d ? ': ' + d : ''), 'error');
+  }
+  box.disabled = false; box.blur();
+  if (!_typingInAuction()) renderAuctionTable();
 }
 // Lots Grok tried to mark done too early: what the server says is still missing. Stays until it's fixed.
 var _grokMissing = {};

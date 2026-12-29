@@ -72,6 +72,7 @@ _EDITOR_ALLOW = [(m, _ed_re.compile(rx)) for m, rx in [
     ("GET",   r"^/api/auction/capture/sessions/[^/]+/lots$"),
     ("PATCH", r"^/api/auction/capture/lots/[^/]+/values$"),
     ("POST",  r"^/api/auction/capture/lots/[^/]+/grok-state$"),
+    ("POST",  r"^/api/auction/capture/lots/[^/]+/detail-signoff$"),    # tagged LOTs only, enforced in the handler
     ("POST",  r"^/api/auction/capture/lots/[^/]+/flag-as-lot$"),       # tagged lots only, enforced in the handler
     ("POST",  r"^/api/auction/capture/lots/[^/]+/items$"),             # tagged lots only, enforced in the handler
     ("PATCH", r"^/api/auction/capture/lots/[^/]+/items/[^/]+$"),       # tagged lots only, enforced in the handler
@@ -7813,6 +7814,40 @@ async def bulk_tag_capture_lots_for_grok(request: Request, body: dict = Body(...
         import asyncio
         asyncio.create_task(_notify_grok_webhook(lot_ids[0], f"{done} auction lot(s) tagged for Grok on the Auctions tab"))
     return {"ok": True, "updated": done}
+
+@app.post("/api/auction/capture/lots/{lot_id}/detail-signoff")
+def set_capture_lot_detail_signoff(lot_id: str, request: Request, body: dict = Body(...)):
+    """12/28: "Detailed itemization signed off by checker". Separate from the Grok done box,
+    which can't tell the quick first run from the detailed one. detailed_at turns the row
+    green; detail_signed_off_at is the tick. Owner or Grok; {"signed_off": true|false}."""
+    from datetime import datetime, timezone
+    _sheet_lot(lot_id, request)
+    want = body.get("signed_off")
+    if not isinstance(want, bool):
+        raise HTTPException(400, "signed_off must be true or false")
+    lot = (supabase.table("auction_lots").select("title,is_bulk_lot,detailed_at,detail_signed_off_at,detail_signed_off_by")
+           .eq("id", lot_id).limit(1).execute().data or [{}])[0]
+    if want == bool(lot.get("detail_signed_off_at")):
+        patch = {}   # already that way: keep the original date
+    elif want:
+        if not lot.get("is_bulk_lot"):
+            raise HTTPException(400, "Only lots flagged as LOT have a detailed itemization")
+        title = str(lot.get("title") or "").strip()
+        rows = supabase.table("auction_lot_items").select("item_name,sort_order").eq("lot_id", lot_id).execute().data or []
+        if not any(r.get("sort_order") is not None or str(r.get("item_name") or "").strip() != title for r in rows):
+            raise HTTPException(409, "The sheet has no itemized lines yet")
+        now = datetime.now(timezone.utc).isoformat()
+        patch = {"detail_signed_off_at": now, "detailed_at": lot.get("detailed_at") or now,
+                 "detail_signed_off_by": "grok" if get_session_role(request) == "editor" else "owner"}
+    else:
+        patch = {"detail_signed_off_at": None, "detail_signed_off_by": None}
+        # The tick itself made this row green, so un-ticking a mistake turns it back.
+        if lot.get("detailed_at") == lot.get("detail_signed_off_at"):
+            patch["detailed_at"] = None
+    if patch:
+        supabase.table("auction_lots").update(patch).eq("id", lot_id).execute()
+        lot.update(patch)
+    return {k: lot.get(k) for k in ("detailed_at", "detail_signed_off_at", "detail_signed_off_by")}
 
 @app.post("/api/auction/capture/lots/{lot_id}/star")
 async def set_capture_lot_star(lot_id: str, request: Request, body: dict = Body(...)):
