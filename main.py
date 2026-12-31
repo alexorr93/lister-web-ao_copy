@@ -5445,14 +5445,22 @@ async def set_claude_state(item_id: str, body: dict = Body(...), request: Reques
     if get_session_role(request) == "editor":
         raise HTTPException(403, "Owner only")
     on = bool(body.get("on"))
+    # Right-click > note: sends the card back to Claude with what Alex wants changed. claude_next_card()
+    # hands him the note plus the previous result, so that result is kept until he's done.
+    ask = str(body.get("note") or "").strip()[:1000] if on else ""
     from datetime import datetime, timezone
     patch = {"claude_state": "tagged" if on else None, "claude_note": None, "claude_at": datetime.now(timezone.utc).isoformat()}
     def _save():
-        cur = supabase.table("listings").select("ebay_status,shopify_status").eq("id", item_id).eq("business_id", business_id).limit(1).execute().data
+        cur = supabase.table("listings").select("ebay_status,shopify_status,claude_state,claude_note").eq("id", item_id).eq("business_id", business_id).limit(1).execute().data
         if not cur:
             raise HTTPException(404, "listing not found")
         if on and ((cur[0].get("ebay_status") or "") in ("published", "scheduled") or cur[0].get("shopify_status") == "active"):
             raise HTTPException(409, "This card is already live, so Claude can't edit it")
+        if ask:
+            patch["claude_ask"] = ask
+            patch["claude_note"] = cur[0].get("claude_note")
+        elif not (on and cur[0].get("claude_state") == "failed"):   # a plain retry of a red card keeps its note
+            patch["claude_ask"] = None
         supabase.table("listings").update(patch).eq("id", item_id).eq("business_id", business_id).execute()
     await asyncio.to_thread(_save)
     # Without the fire URL/token the tag just waits: the hourly scheduled task picks it up.

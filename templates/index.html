@@ -264,6 +264,11 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 .tile-claude-toggle.tagged i, .tile-claude-toggle.working i, .tile-claude-toggle.actioned i, .tile-claude-toggle.failed i { background:currentColor; }
 .tile-claude-toggle i::after { color:#0b1120; } .tile-claude-toggle.tagged i::after, .tile-claude-toggle.actioned i::after { content:'✓'; } .tile-claude-toggle.working i::after { content:'…'; } .tile-claude-toggle.failed i::after { content:'!'; }
 .tile-claude-toggle + .tile-done-toggle { margin-left:10px; }
+#claude-ask { position:fixed; z-index:100000; width:300px; max-width:calc(100vw - 16px); box-sizing:border-box; background:#161925; border:1px solid #f97316; border-radius:10px; padding:12px; box-shadow:0 12px 32px rgba(0,0,0,.6); }
+#claude-ask .ca-title { font-size:13px; font-weight:700; color:#f97316; margin-bottom:8px; }
+#claude-ask textarea { width:100%; box-sizing:border-box; background:#0b1120; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:8px; font:inherit; font-size:14px; resize:vertical; }
+#claude-ask .ca-row { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:12px; color:#94a3b8; } #claude-ask .ca-row span { flex:1; }
+#claude-ask button { border:0; border-radius:6px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; background:#334155; color:#e2e8f0; } #claude-ask .ca-send { background:#f97316; color:#0b1120; }
 .tile-claude-note { flex-basis:100%; font-size:12px; line-height:1.4; color:#e2e8f0; background:#161925; border-left:3px solid #eab308; border-radius:6px; padding:7px 9px; white-space:pre-line; overflow-wrap:anywhere; cursor:text; }
 .tile-claude-note.failed { border-left-color:#ef4444; }
 .editor-mode .tile-claude-toggle, .editor-mode .tile-claude-note { display:none !important; }
@@ -1643,7 +1648,7 @@ function renderTiles() {
           <div class="tile-grok-check ${l.grok_state||''}" id="grok-check-${l.id}"></div>
           <span class="tile-grok-label ${l.grok_state==='actioned'?'actioned':''}" id="grok-label-${l.id}">Grok</span>
         </div>
-        <div class="tile-claude-toggle ${l.claude_state||''}" id="claude-tag-${l.id}" onclick="event.stopPropagation();toggleClaude('${l.id}')" title="Click to have Claude fill out this card. Orange = waiting · Blue = working on it · Yellow = done · Red = didn't work, click to retry"><i></i><span>Claude</span></div>
+        <div class="tile-claude-toggle ${l.claude_state||''}" id="claude-tag-${l.id}" onclick="event.stopPropagation();toggleClaude('${l.id}')" oncontextmenu="event.preventDefault();event.stopPropagation();openClaudeAsk('${l.id}',event.clientX,event.clientY)" title="Click to have Claude fill out this card. Right-click to send it back with a note. Orange = waiting · Blue = working on it · Yellow = done · Red = didn't work, click to retry"><i></i><span>Claude</span></div>
         <div class="tile-done-toggle" onclick="event.stopPropagation();toggleDone('${l.id}')">
           <div class="tile-done-check${l.marked_done?' checked':''}" id="done-check-${l.id}"></div>
           <span class="tile-done-label">Done</span>
@@ -2232,18 +2237,54 @@ function toggleGrok(id) {
 }
 // Claude tag: off -> on asks Claude to fill out the card. Clicking a tagged / working / done card
 // clears it; clicking a red one tries again.
-function toggleClaude(id) {
+function toggleClaude(id, note) {
   id = String(id);
   const l = listings.find(x => String(x.id) === id);
   if (!l) return;
-  const cur = l.claude_state || null, on = cur === null || cur === 'failed';
+  const cur = l.claude_state || null, on = !!note || cur === null || cur === 'failed';
   const paint = st => { const e = document.getElementById('claude-tag-' + id); if (e) e.className = 'tile-claude-toggle ' + (st || ''); };
   l.claude_state = on ? 'tagged' : null; paint(l.claude_state);
   listingsMutationEpoch++;
-  fetch(`/api/listings/${id}/claude-state`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on})})
-    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); listingsMutationEpoch++; })
-    .catch(e => { l.claude_state = cur; paint(cur); toast(e.message, 'error'); });
+  fetch(`/api/listings/${id}/claude-state`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on, note: note || ''})})
+    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); listingsMutationEpoch++; if (note) toast('Sent back to Claude ✓'); })
+    .catch(e => { l.claude_state = cur; paint(cur); toast(e.message, 'error'); if (note) claudeAskDrafts[id] = note; });
 }
+// Right-click the Claude tag -> type what's wrong -> card goes back to Claude with that note.
+// The box lives on <body>, so the grid redrawing underneath never closes it or eats the text.
+const claudeAskDrafts = {};
+function openClaudeAsk(id, x, y) {
+  id = String(id);
+  closeClaudeAsk();
+  if (document.documentElement.classList.contains('editor-mode')) return;
+  const box = document.createElement('div');
+  box.id = 'claude-ask';
+  box.innerHTML = `<div class="ca-title">Send back to Claude</div>
+    <textarea rows="3" maxlength="1000" placeholder="What should Claude fix? e.g. redo this, I think it's a PACCAR" autocomplete="off" data-lpignore="true" data-1p-ignore name="claude-ask-note"></textarea>
+    <div class="ca-row"><span>Enter to send</span><button type="button" class="ca-cancel">Cancel</button><button type="button" class="ca-send">Resubmit</button></div>`;
+  document.body.appendChild(box);
+  box.style.left = Math.max(8, Math.min(x, window.innerWidth - box.offsetWidth - 8)) + 'px';
+  box.style.top = Math.max(8, Math.min(y, window.innerHeight - box.offsetHeight - 8)) + 'px';
+  const ta = box.querySelector('textarea');
+  ta.value = claudeAskDrafts[id] || '';
+  ta.oninput = () => { claudeAskDrafts[id] = ta.value; };
+  const send = () => {
+    const note = ta.value.trim();
+    if (!note) { ta.focus(); return; }
+    delete claudeAskDrafts[id];
+    closeClaudeAsk();
+    toggleClaude(id, note);
+  };
+  ta.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    if (e.key === 'Escape') closeClaudeAsk();
+  };
+  box.querySelector('.ca-send').onclick = send;
+  box.querySelector('.ca-cancel').onclick = closeClaudeAsk;
+  ta.focus({preventScroll: true});
+}
+function closeClaudeAsk() { const b = document.getElementById('claude-ask'); if (b) b.remove(); }
+document.addEventListener('mousedown', e => { if (!e.target.closest('#claude-ask')) closeClaudeAsk(); });
 function toggleTrash(id) {
   id = String(id);
   const l = listings.find(x => String(x.id) === id);
