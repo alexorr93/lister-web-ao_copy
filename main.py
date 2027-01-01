@@ -1835,6 +1835,7 @@ async def start_background_jobs():
     asyncio.create_task(shopify_reactivation_worker())  # 10/6: one-time Shopify reactivation from shopify_reactivation_plan (Shopify calls only)
     asyncio.create_task(_oneshot_restore_shopify_qty_20261210())  # 12/10: one-time restore of falsely zeroed Shopify qty
     asyncio.create_task(shopify_db_qty_guard_worker())  # 12/10: ORDER-DRIVEN eBay sale -> Shopify qty deduction (was whole-catalog compare)
+    asyncio.create_task(_oneshot_end_shopify_sale_20270101())  # 1/1/27: one-time end of storewide 5% sale
     asyncio.create_task(ebay_listing_backup_worker())  # 11/18: nightly 1-5am Denver, new listings only, 500/night cap
 
 async def browse_search_daily_worker():
@@ -20605,7 +20606,15 @@ def _run_shopify_sale(business_id: str, mode: str, pct: float):
             for attempt in range(8):
                 r = _req.post(api, headers=headers, json={"query": query, "variables": variables or {}}, timeout=30)
                 if r.status_code == 200:
-                    return r.json()
+                    # Shopify reports throttling as HTTP 200 + errors; without this
+                    # a throttled page looked empty and the run ended early as "done".
+                    j = r.json()
+                    if j.get("errors"):
+                        if "THROTTLED" in str(j["errors"]):
+                            _time.sleep(min(2 ** attempt, 20))
+                            continue
+                        raise Exception(f"Shopify: {str(j['errors'])[:200]}")
+                    return j
                 if r.status_code == 429 or r.status_code >= 500:
                     _time.sleep(min(float(r.headers.get("Retry-After", 2 ** attempt)), 60))
                     continue
@@ -20651,7 +20660,7 @@ def _run_shopify_sale(business_id: str, mode: str, pct: float):
                         updates.append({"id": v["id"], "price": f"{new_price:.2f}", "compareAtPrice": f"{original:.2f}"})
                     else:  # revert
                         if ca and ca > 0:
-                            updates.append({"id": v["id"], "price": f"{ca:.2f}", "compareAtPrice": None})
+                            updates.append({"id": v["id"], "price": f"{max(ca, price):.2f}", "compareAtPrice": None})
                 if updates:
                     m = ('mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { '
                          'productVariantsBulkUpdate(productId: $productId, variants: $variants) { userErrors { field message } } }')
@@ -20680,6 +20689,30 @@ def _run_shopify_sale(business_id: str, mode: str, pct: float):
         prog["status"] = "error"
         prog["detail"] = str(ex)[:300]
         print(f"_run_shopify_sale({mode}) failed: {ex}")
+
+async def _oneshot_end_shopify_sale_20270101():
+    """1/1/2027, owner asked: end the storewide 5% Shopify sale. Runs the same
+    revert as the Sync page's End Sale button. Restart-safe: revert is
+    idempotent and the marker is only set to done after a clean run."""
+    import asyncio, json as _json
+    key = "SHOPIFY_END_SALE_20270101"
+    biz = "e6aa8f2d-4e17-4b88-b511-2cffd3c2168d"
+    await asyncio.sleep(45)
+    try:
+        st = await asyncio.to_thread(get_ebay_settings, biz)
+        if (st.get(key) or "").startswith("done"):
+            return
+        cur = _shopify_sale_progress.get(biz)
+        if cur and cur.get("status") == "running":
+            return
+        task = asyncio.create_task(asyncio.to_thread(_run_shopify_sale, biz, "revert", 0.0))
+        while not task.done():
+            await asyncio.wait({task}, timeout=20)
+            prog = dict(_shopify_sale_progress.get(biz) or {})
+            ok = task.done() and prog.get("status") == "done" and not prog.get("errors")
+            await asyncio.to_thread(save_ebay_setting, biz, key, ("done " if ok else "") + _json.dumps(prog))
+    except Exception as e:
+        print(f"[end-shopify-sale] failed: {e}")
 
 @app.post("/api/shopify/sale/start")
 async def shopify_sale_start(request: Request, body: dict = Body(...)):
