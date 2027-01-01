@@ -57,7 +57,7 @@ function card(s, i) {
   return `<div class="sale ${s.level}">
     <div class="title">${esc(title(s))}</div>
     <div class="meta">${esc(s.state || '')} · ${day(s.first_day)}${s.last_day !== s.first_day ? '–' + day(s.last_day) : ''}${s.days > 1 ? ' · ' + s.days + ' days' : ''} · ${esc(s.auctioneer || '')}</div>
-    <div class="nums"><b>${s.mixed}</b> mixed parts lots · <b>${s.brand}</b> name-brand · ${s.lots.toLocaleString()} total</div>
+    <div class="nums"><b>${s.good}</b> good lots of ${s.lots.toLocaleString()} · ${s.mixed} mixed · ${s.brand} name-brand</div>
     ${brands.map(b => `<span class="tag">${esc(b[0])} ${b[1]}</span>`).join('')}
     <div class="acts"><button class="btn" data-lots="${i}">${open[k] ? 'Hide lots' : 'Show the good lots'}</button>${links}<button class="btn" data-hide="${i}">Not interested</button></div>
     ${open[k] ? `<div class="lots">${lots ? lots.map(l => `<div class="lot"><b>${esc(l.lot)}</b>${esc(l.d)}</div>`).join('') : '<div class="lot">Getting lots…</div>'}</div>` : ''}
@@ -65,11 +65,11 @@ function card(s, i) {
 }
 function render() {
   const megas = data.sales.map((s, i) => [s, i]).filter(x => x[0].level === 'mega'), watch = data.sales.map((s, i) => [s, i]).filter(x => x[0].level === 'watch');
-  document.getElementById('status').innerHTML = 'Mega = 100+ mixed parts lots or 100+ name-brand lots, all days added up.'
+  document.getElementById('status').innerHTML = 'Mega = 150+ good lots (mixed parts or name-brand), all days added up.'
     + (data.reading ? ` ${data.reading} catalogs still being read.` : '')
     + (data.failed ? ` <span class="warn">${data.failed} catalogs failed to read in the last 3 days.</span>` : '');
   document.getElementById('list').innerHTML = `<h2>MEGA (${megas.length})</h2>` + (megas.map(x => card(...x)).join('') || '<div class="empty">No megas coming up right now.</div>')
-    + `<h2>WATCH, 50–99 (${watch.length})</h2>` + (watch.map(x => card(...x)).join('') || '<div class="empty">Nothing on watch.</div>');
+    + `<h2>WATCH, 75–149 (${watch.length})</h2>` + (watch.map(x => card(...x)).join('') || '<div class="empty">Nothing on watch.</div>');
 }
 async function api(url, body) {
   const r = await fetch(url, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
