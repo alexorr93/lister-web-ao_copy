@@ -5450,6 +5450,8 @@ async def set_claude_state(item_id: str, body: dict = Body(...), request: Reques
     # hands him the note plus the previous result, so that result is kept until he's done.
     ask = str(body.get("note") or "").strip()[:1000] if on else ""
     from datetime import datetime, timezone
+    # 1/1/27: a click can put a card back to yellow (done) with its last result, instead of blank / a new run
+    back = not on and body.get("state") == "actioned"
     patch = {"claude_state": "tagged" if on else None, "claude_note": None, "claude_at": datetime.now(timezone.utc).isoformat()}
     def _save():
         cur = supabase.table("listings").select("ebay_status,shopify_status,claude_state,claude_note").eq("id", item_id).eq("business_id", business_id).limit(1).execute().data
@@ -5457,6 +5459,10 @@ async def set_claude_state(item_id: str, body: dict = Body(...), request: Reques
             raise HTTPException(404, "listing not found")
         if on and ((cur[0].get("ebay_status") or "") in ("published", "scheduled") or cur[0].get("shopify_status") == "active"):
             raise HTTPException(409, "This card is already live, so Claude can't edit it")
+        if not on:
+            patch["claude_note"] = cur[0].get("claude_note") if cur[0].get("claude_state") != "failed" else None
+            if back and patch["claude_note"]:
+                patch["claude_state"] = "actioned"
         if ask:
             patch["claude_ask"] = ask
             patch["claude_note"] = cur[0].get("claude_note")

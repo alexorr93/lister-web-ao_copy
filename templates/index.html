@@ -1648,7 +1648,7 @@ function renderTiles() {
           <div class="tile-grok-check ${l.grok_state||''}" id="grok-check-${l.id}"></div>
           <span class="tile-grok-label ${l.grok_state==='actioned'?'actioned':''}" id="grok-label-${l.id}">Grok</span>
         </div>
-        <div class="tile-claude-toggle ${l.claude_state||''}" id="claude-tag-${l.id}" onclick="event.stopPropagation();toggleClaude('${l.id}')" oncontextmenu="event.preventDefault();event.stopPropagation();openClaudeAsk('${l.id}',event.clientX,event.clientY)" title="Click to have Claude fill out this card. Right-click to send it back with a note. Orange = waiting · Blue = working on it · Yellow = done · Red = didn't work, click to retry"><i></i><span>Claude</span></div>
+        <div class="tile-claude-toggle ${l.claude_state||''}" id="claude-tag-${l.id}" onclick="event.stopPropagation();toggleClaude('${l.id}')" oncontextmenu="event.preventDefault();event.stopPropagation();openClaudeAsk('${l.id}',event.clientX,event.clientY)" title="Click to have Claude fill out this card. Right-click to send it back with a note. Click again to put it back to yellow. Orange = waiting · Blue = working on it · Yellow = done · Red = didn't work, click to retry"><i></i><span>Claude</span></div>
         <div class="tile-done-toggle" onclick="event.stopPropagation();toggleDone('${l.id}')">
           <div class="tile-done-check${l.marked_done?' checked':''}" id="done-check-${l.id}"></div>
           <span class="tile-done-label">Done</span>
@@ -2235,18 +2235,21 @@ function toggleGrok(id) {
     .then(r => { if (!r.ok) throw new Error(r.status); })
     .catch(() => { l.grok_state = cur; paint(cur); });
 }
-// Claude tag: off -> on asks Claude to fill out the card. Clicking a tagged / working / done card
-// clears it; clicking a red one tries again.
+// Claude tag: off -> on asks Claude to fill out the card. Clicking a done card clears it, clicking again
+// brings the yellow back. Clicking a card that was sent back cancels that and returns it to yellow.
+// A card with no earlier result goes blank <-> orange. Clicking a red one tries again.
 function toggleClaude(id, note) {
   id = String(id);
   const l = listings.find(x => String(x.id) === id);
   if (!l) return;
-  const cur = l.claude_state || null, on = !!note || cur === null || cur === 'failed';
+  const cur = l.claude_state || null;
+  const next = note || cur === 'failed' ? 'tagged' : cur === 'actioned' ? null : l.claude_note ? 'actioned' : cur === null ? 'tagged' : null;
+  const on = next === 'tagged';
   const paint = st => { const e = document.getElementById('claude-tag-' + id); if (e) e.className = 'tile-claude-toggle ' + (st || ''); };
-  l.claude_state = on ? 'tagged' : null; paint(l.claude_state);
+  l.claude_state = next; paint(next);
   listingsMutationEpoch++;
-  fetch(`/api/listings/${id}/claude-state`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on, note: note || ''})})
-    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); listingsMutationEpoch++; if (note) toast('Sent back to Claude ✓'); })
+  fetch(`/api/listings/${id}/claude-state`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on, state: next, note: note || ''})})
+    .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); const d = await r.json(); listingsMutationEpoch++; if (l.claude_state === next) { l.claude_state = d.claude_state; paint(d.claude_state); } if (note) toast('Sent back to Claude ✓'); if (next === 'actioned') toast('Back to done ✓'); })
     .catch(e => { l.claude_state = cur; paint(cur); toast(e.message, 'error'); if (note) claudeAskDrafts[id] = note; });
 }
 // Right-click the Claude tag -> type what's wrong -> card goes back to Claude with that note.
