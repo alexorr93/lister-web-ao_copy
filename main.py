@@ -1143,7 +1143,7 @@ async def dashboard(request: Request):
         # Opening the app at its bare address goes back to the page you were last on
         # (cookie kept by _nav.html); Auctions if there isn't one yet.
         from fastapi.responses import RedirectResponse
-        last = {"flags": "/flags", "auction-monitor": "/auction-monitor", "analytics": "/analytics",
+        last = {"flags": "/flags", "megas": "/megas", "auction-monitor": "/auction-monitor", "analytics": "/analytics",
                 "auction": "/?tab=auction", "settings": "/?tab=settings"}.get(request.cookies.get("input_last_page", ""))
         return RedirectResponse(last or ("/?tab=auction" if nav["is_admin"] else "/flags"), status_code=302)
     auction_boot = None
@@ -2094,6 +2094,74 @@ async def flags_page(request: Request):
         from fastapi.responses import RedirectResponse
         return RedirectResponse("/login", status_code=302)
     return templates.TemplateResponse("flags.html", {"request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "flags"})
+
+# ── Megas tab (12/31): upcoming sales with 100+ mixed parts lots or 100+ name-brand
+# lots, all days added up. Scoring lives in Postgres (mega_scores, filled by a trigger
+# each time a catalog is read), so this only keeps one small list in memory: the page
+# is drawn from it instantly and it refreshes in the background.
+import json as _mg_json, time as _mg_time
+_megas_cache = {}        # business_id -> (fetched_at, data)
+_megas_refreshing = set()
+
+def _megas_fetch(business_id):
+    data = supabase.rpc("mega_list", {"p_business": str(business_id)}).execute().data
+    _megas_cache[business_id] = (_mg_time.time(), data)
+    return data
+
+def _megas_get(business_id):
+    hit = _megas_cache.get(business_id)
+    if not hit:
+        return _megas_fetch(business_id)
+    if _mg_time.time() - hit[0] > 60 and business_id not in _megas_refreshing:
+        _megas_refreshing.add(business_id)
+        def _bg():
+            try:
+                _megas_fetch(business_id)
+            except Exception as e:
+                print(f"[megas] background refresh failed: {e}", flush=True)
+            finally:
+                _megas_refreshing.discard(business_id)
+        import threading
+        threading.Thread(target=_bg, daemon=True).start()
+    return hit[1]
+
+def _megas_urls(body):
+    urls = body.get("urls")
+    if not isinstance(urls, list) or not urls or len(urls) > 20 or not all(isinstance(u, str) for u in urls):
+        raise HTTPException(400, "urls is required")
+    return urls
+
+@app.get("/megas", response_class=HTMLResponse)
+def megas_page(request: Request):
+    nav = get_nav_context(request)
+    if nav is None:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse("/login", status_code=302)
+    boot = _mg_json.dumps(_megas_get(nav["business_id"])).replace("<", "\\u003c")
+    return templates.TemplateResponse("megas.html", {"request": request, "is_admin": nav["is_admin"], "account_label": nav["account_label"], "active_tab": "megas", "megas_json": boot})
+
+@app.get("/api/megas/data")
+def megas_data(request: Request):
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    return _megas_get(business_id)
+
+@app.post("/api/megas/lots")
+def megas_lots(request: Request, body: dict):
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    return {"lots": supabase.rpc("mega_lots", {"p_business": str(business_id), "p_urls": _megas_urls(body)}).execute().data or []}
+
+@app.post("/api/megas/hide")
+def megas_hide(request: Request, body: dict):
+    business_id = require_auth(request)
+    if not business_id:
+        raise HTTPException(401, "Unauthorized")
+    supabase.table("mega_scores").update({"hidden": True}).eq("business_id", str(business_id)).in_("catalog_url", _megas_urls(body)).execute()
+    _megas_fetch(business_id)
+    return {"ok": True}
 
 @app.get("/api/bright-lots")
 async def api_bright_lots(catalog_url: str = None):

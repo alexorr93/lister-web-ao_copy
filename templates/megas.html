@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Megas — Lister AI</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<style>
+:root { --bg: #1a0611; --card: #1e2535; --border: #2d3348; --text: #f1f5f9; --muted: #94a3b8; --green: #16a34a; --amber: #f59e0b; }
+.nav { background: var(--card); border-bottom: 1px solid var(--border); padding: 0 16px; display: flex; align-items: center; gap: 6px; overflow-x: auto; height: 52px; position: sticky; top: 0; z-index: 100; }
+.nav-btn { padding: 6px 14px; border-radius: 8px; border: none; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; background: transparent; color: var(--muted); text-decoration: none; display: inline-block; font-family: inherit; }
+.nav-spacer { flex: 1; }
+.nav-download { padding: 6px 12px; background: #1e2535; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 12px; font-weight: 600; text-decoration: none; }
+.nav-account { font-size: 12px; color: var(--muted); margin-right: 4px; white-space: nowrap; }
+.nav-auction { color: #f59e0b; } .nav-auctionmonitor { color: #38bdf8; } .nav-analytics { color: #a78bfa; } .nav-flags { color: #fb7185; } .nav-settings { color: #94a3b8; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.main { max-width: 1100px; margin: 0 auto; padding: 20px 14px 60px; }
+h1 { font-size: 22px; } h2 { font-size: 14px; color: var(--muted); margin: 22px 0 8px; }
+.sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.warn { color: #fca5a5; font-weight: 700; }
+.sale { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+.sale.mega { border-left: 4px solid var(--green); } .sale.watch { border-left: 4px solid var(--amber); }
+.title { font-size: 15px; font-weight: 700; line-height: 1.35; }
+.meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.nums { font-size: 14px; margin-top: 8px; } .nums b { font-size: 17px; }
+.tag { display: inline-block; background: #2d3348; border-radius: 999px; padding: 3px 9px; font-size: 12px; margin: 6px 4px 0 0; }
+.acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+.btn { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: #161b29; color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; font-family: inherit; }
+.lots { margin-top: 12px; border-top: 1px solid var(--border); max-height: 480px; overflow-y: auto; }
+.lot { padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; } .lot b { color: #60a5fa; margin-right: 6px; }
+.empty { padding: 18px; color: var(--muted); background: var(--card); border-radius: 12px; }
+</style>
+</head>
+<body>
+{% include "_nav.html" %}
+<div class="main">
+  <h1>🐘 Megas</h1>
+  <div class="sub" id="status"></div>
+  <div id="list"></div>
+</div>
+<script id="boot" type="application/json">{{ megas_json | safe }}</script>
+<script>
+let data = JSON.parse(document.getElementById('boot').textContent);
+let sig = JSON.stringify(data);
+const lotsCache = {}, open = {};
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const key = s => s.urls.join('|');
+const day = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}); };
+const title = s => s.days > 1 ? s.title.replace(/day\s*#?\s*\d+(\s*of\s*\d+)?\s*[-–—:|]*\s*/i, '') : s.title;
+
+function card(s, i) {
+  const k = key(s), brands = Object.entries(s.brands || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const links = s.urls.filter(u => u.startsWith('https://www.bidspotter.com/')).map((u, n) =>
+    `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">BidSpotter${s.urls.length > 1 ? ' ' + (n + 1) : ''}</a>`).join('');
+  const lots = lotsCache[k];
+  return `<div class="sale ${s.level}">
+    <div class="title">${esc(title(s))}</div>
+    <div class="meta">${esc(s.state || '')} · ${day(s.first_day)}${s.last_day !== s.first_day ? '–' + day(s.last_day) : ''}${s.days > 1 ? ' · ' + s.days + ' days' : ''} · ${esc(s.auctioneer || '')}</div>
+    <div class="nums"><b>${s.mixed}</b> mixed parts lots · <b>${s.brand}</b> name-brand · ${s.lots.toLocaleString()} total</div>
+    ${brands.map(b => `<span class="tag">${esc(b[0])} ${b[1]}</span>`).join('')}
+    <div class="acts"><button class="btn" data-lots="${i}">${open[k] ? 'Hide lots' : 'Show the good lots'}</button>${links}<button class="btn" data-hide="${i}">Not interested</button></div>
+    ${open[k] ? `<div class="lots">${lots ? lots.map(l => `<div class="lot"><b>${esc(l.lot)}</b>${esc(l.d)}</div>`).join('') : '<div class="lot">Getting lots…</div>'}</div>` : ''}
+  </div>`;
+}
+function render() {
+  const megas = data.sales.map((s, i) => [s, i]).filter(x => x[0].level === 'mega'), watch = data.sales.map((s, i) => [s, i]).filter(x => x[0].level === 'watch');
+  document.getElementById('status').innerHTML = 'Mega = 100+ mixed parts lots or 100+ name-brand lots, all days added up.'
+    + (data.reading ? ` ${data.reading} catalogs still being read.` : '')
+    + (data.failed ? ` <span class="warn">${data.failed} catalogs failed to read in the last 3 days.</span>` : '');
+  document.getElementById('list').innerHTML = `<h2>MEGA (${megas.length})</h2>` + (megas.map(x => card(...x)).join('') || '<div class="empty">No megas coming up right now.</div>')
+    + `<h2>WATCH, 50–99 (${watch.length})</h2>` + (watch.map(x => card(...x)).join('') || '<div class="empty">Nothing on watch.</div>');
+}
+async function api(url, body) {
+  const r = await fetch(url, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function loadLots(s) {
+  const k = key(s);
+  if (lotsCache[k]) return;
+  lotsCache[k] = (await api('/api/megas/lots', {urls: s.urls})).lots;
+  if (open[k]) render();
+}
+async function prefetch() { for (const s of data.sales.slice(0, 12)) { try { await loadLots(s); } catch (e) {} } }
+async function refresh() {
+  if (document.hidden) return;
+  try {
+    const d = await api('/api/megas/data'), n = JSON.stringify(d);
+    if (n !== sig) { sig = n; data = d; render(); }
+  } catch (e) { console.warn('megas refresh failed', e); }
+}
+document.getElementById('list').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.lots !== undefined) {
+    const s = data.sales[b.dataset.lots], k = key(s);
+    open[k] = !open[k]; render();
+    if (open[k]) loadLots(s).catch(() => { open[k] = false; render(); alert("Couldn't get the lots. Try again."); });
+  }
+  if (b.dataset.hide !== undefined) {
+    const s = data.sales[b.dataset.hide];
+    if (!confirm('Hide this sale for good?')) return;
+    try { await api('/api/megas/hide', {urls: s.urls}); data.sales = data.sales.filter(x => x !== s); sig = ''; render(); }
+    catch (err) { alert("Couldn't hide it: " + err.message); }
+  }
+});
+render();
+prefetch();
+setTimeout(refresh, 1500);
+setInterval(refresh, 5 * 60 * 1000);
+</script>
+</body>
+</html>
